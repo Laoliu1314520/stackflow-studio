@@ -1,9 +1,10 @@
 // Right sidebar: stacking controls (beginner and professional), tone adjustments with histogram, artifact review.
-import { FileText, GitCompareArrows, Plane, RotateCcw, Satellite, Sparkles, Wand2 } from 'lucide-react';
+import { FileText, GitCompareArrows, Plane, RotateCcw, Satellite, SlidersHorizontal, Sparkles, Wand2 } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import { adjustParams, applyAdjust } from '../shared/adjust';
 import { defaultAdjustments, type Adjustments, type FrameKind, type Mode, type StackSettings } from '../shared/types';
 import { GlassDropdown, GlassMenuButton, GlassSlider, GlassToggle, LiquidGlassButton, type MenuItem } from './glass';
+import { BUILTIN_PRESETS, presetMatches, type Preset } from '../shared/presets';
 import { hms, MODES, useApp } from './store';
 import { useProxy } from './Viewer';
 
@@ -39,7 +40,10 @@ export function AdjustPanel() {
       <GlassSlider label="Black point" value={a.blacks} min={0} max={0.5} step={0.0005} defaultValue={d.blacks} format={(v) => (v * 100).toFixed(2) + '%'} onChange={(v) => s.setAdjust({ blacks: Math.min(v, a.whites - 0.01) })} onStart={start} />
       <GlassSlider label="White point" value={a.whites} min={0.05} max={1} step={0.005} defaultValue={d.whites} format={pct} onChange={(v) => s.setAdjust({ whites: Math.max(v, a.blacks + 0.01) })} onStart={start} />
       <GlassSlider label="Contrast" value={a.contrast} min={-1} max={1} step={0.01} defaultValue={d.contrast} format={signed} onChange={set('contrast')} onStart={start} />
+      <GlassSlider label="Highlights" value={a.highlights ?? 0} min={-1} max={1} step={0.01} defaultValue={0} format={signed} onChange={set('highlights')} onStart={start} />
+      <GlassSlider label="Shadows" value={a.shadows ?? 0} min={-1} max={1} step={0.01} defaultValue={0} format={signed} onChange={set('shadows')} onStart={start} />
       <GlassSlider label="Saturation" value={a.saturation} min={0} max={2} step={0.01} defaultValue={d.saturation} format={pct} onChange={set('saturation')} onStart={start} />
+      <GlassSlider label="Vibrance" value={a.vibrance ?? 0} min={-1} max={1} step={0.01} defaultValue={0} format={signed} onChange={set('vibrance')} onStart={start} />
       <GlassSlider label="Temperature" value={a.temperature} min={-1} max={1} step={0.01} defaultValue={d.temperature} format={signed} onChange={set('temperature')} onStart={start} />
       <GlassSlider label="Tint" value={a.tint} min={-1} max={1} step={0.01} defaultValue={d.tint} format={signed} onChange={set('tint')} onStart={start} />
       {p.mode !== 'macro' && (<>
@@ -81,6 +85,8 @@ export function StackPanel() {
     macro: ['Each slice is aligned to the previous one, correcting drift and focus breathing.', 'Slices are fused with a Laplacian pyramid so every detail comes from its sharpest slice, with halos suppressed.', 'Slices blurred by movement are left out, and the border that not every slice covers is cropped.'],
   };
   const refName = st.deepsky.referenceId ? lights.find((f) => f.id === st.deepsky.referenceId)?.name : undefined;
+  const presets: Preset[] = [...BUILTIN_PRESETS, ...(s.settings.presets ?? [])].filter((x) => x.mode === p.mode); const activePreset = presets.find((x) => presetMatches(st, x));
+  const presetItems: MenuItem[] = [...presets.map((x): MenuItem => ({ label: x.name, hint: x.description, active: x === activePreset, onSelect: () => s.applyPreset(x) })), { label: '', separator: true }, { label: 'Save current settings as a preset…', onSelect: () => s.set({ modal: 'preset' }) }];
   return (
     <div className="side-body scroll">
       <LiquidGlassButton variant="primary" size="lg" block disabled={running || accepted < 2 || pending > 0} onClick={s.startStack} tip="Stack the accepted frames" kbd="Ctrl+Enter" data-testid="stack-button"><Sparkles />{pro ? 'Stack' : 'Auto Stack'}</LiquidGlassButton>
@@ -105,6 +111,11 @@ export function StackPanel() {
         </div>)}
       {!pro && (<><div className="section-title">What Auto Stack does</div><ul style={{ paddingLeft: 18, display: 'grid', gap: 6 }} className="hint">{auto[p.mode].map((t) => <li key={t}>{t}</li>)}</ul>
         <p className="hint" style={{ marginTop: 12 }}>Switch to Professional at the top to set every parameter yourself. Your project stays as it is.</p></>)}
+      {pro && (
+        <div className="preset-row" data-testid="preset-row">
+          <GlassMenuButton size="sm" disabled={running} items={presetItems} data-testid="presets" tip="Named sets of stacking settings"><SlidersHorizontal />Presets</GlassMenuButton>
+          <div className="hint" data-testid="preset-note">{activePreset ? <><strong>{activePreset.name}.</strong> {activePreset.description}</> : 'Custom settings. Choose a preset to start from known values, or save these as your own.'}</div>
+        </div>)}
       {pro && p.mode === 'trails' && (<>
         <div className="section-title">Blending</div>
         <GlassDropdown label="Blend mode" value={st.trails.blend} onChange={(v) => s.setStack((x) => { x.trails.blend = v; })} options={[{ value: 'lighten', label: 'Lighten (maximum)' }, { value: 'gapfill', label: 'Lighten with gap filling' }, { value: 'comet', label: 'Comet (fading trails)' }, { value: 'comet-reverse', label: 'Reverse comet' }]} />

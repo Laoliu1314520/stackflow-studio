@@ -1,13 +1,16 @@
 // Application state. The project lives here; the engine is told what to do and reports back through events.
 import { create } from 'zustand';
 import { autoStretch } from '../shared/adjust';
+import { applyPreset, type Preset } from '../shared/presets';
+import { adjustSelfTest } from './selftest';
 import { assessFrames, classifyFrames } from '../shared/assess';
-import { defaultAdjustments, defaultSettings, type Adjustments, type BackgroundSettings, type ExportOptions, type Frame, type FrameAssessment, type FrameKind, type JobProgress, type MaskStroke, type Mode, type Project, type Rect, type ResultInfo, type RetouchStroke, type Settings, type StackSettings, type SysInfo, type SysStats } from '../shared/types';
+import { defaultAdjustments, defaultSettings, withCurrentDefaults, type Adjustments, type BackgroundSettings, type ExportOptions, type Frame, type FrameAssessment, type FrameKind, type JobProgress, type MaskStroke, type Mode, type Project, type Rect, type ResultInfo, type RetouchStroke, type Settings, type StackSettings, type SysInfo, type SysStats } from '../shared/types';
 import { engine, sf, type AutosaveEntry } from './api';
+import { bumpHistory } from './historygen';
 
 export type Tool = 'pan' | 'crop' | 'mask' | 'heal' | 'clone';
 export interface Toast { id: number; kind: 'info' | 'success' | 'error' | 'warn'; text: string; action?: { label: string; run: () => void } }
-interface Snapshot { label: string; frames: Record<string, Pick<Frame, 'flag' | 'autoReason' | 'masks' | 'detections'>>; adjustments: Adjustments; crop: Rect | null; retouch: RetouchStroke[]; settings: StackSettings }
+interface Snapshot { label: string; frames: Record<string, Pick<Frame, 'flag' | 'autoReason' | 'masks' | 'detections'>>; adjustments: Adjustments; crop: Rect | null; retouch: RetouchStroke[]; settings: StackSettings; background: BackgroundSettings | null }
 
 export const MODES: Record<Mode, { title: string; blurb: string; unit: string }> = {
   trails: { title: 'Star Trails', blurb: 'Blend a night of exposures into circling trails, with airplane and satellite streaks removed.', unit: 'exposures' },
@@ -20,7 +23,7 @@ export interface State {
   view: 'home' | 'editor'; project: Project | null; projectPath: string | null; dirty: boolean;
   selectedId: string | null; showResult: boolean; compare: boolean; tool: Tool; brush: number; cloneOffset: { dx: number; dy: number };
   job: JobProgress | null; preview: { width: number; height: number; data: Uint8ClampedArray } | null; resultVersion: number;
-  panels: { left: boolean; right: boolean; film: boolean }; modal: null | 'settings' | 'export' | 'shortcuts' | 'report'; rightTab: 'stack' | 'adjust' | 'artifacts'; filter: 'all' | 'accepted' | 'rejected'; importKind: FrameKind;
+  panels: { left: boolean; right: boolean; film: boolean }; modal: null | 'settings' | 'export' | 'shortcuts' | 'report' | 'preset'; rightTab: 'stack' | 'adjust' | 'artifacts'; filter: 'all' | 'accepted' | 'rejected'; importKind: FrameKind;
   inspector: boolean; toasts: Toast[]; undoStack: Snapshot[]; redoStack: Snapshot[]; busy: string | null; zoomLabel: string;
   /** A second stack made with another method, for side-by-side comparison with the current result. */
   alt: { info: ResultInfo; label: string; settings: StackSettings } | null; compareAlt: boolean;
@@ -32,6 +35,7 @@ export interface State {
   newProject(mode: Mode): void; goHome(): void; importDialog(kind?: FrameKind, folder?: boolean): Promise<void>; addFiles(paths: string[], kind?: FrameKind): Promise<void>; removeFrames(ids: string[]): void;
   select(id: string | null): void; step(delta: number): void; setFlag(ids: string[], flag: Frame['flag']): void; toggleDetection(frameId: string, detId: string): void; addMask(frameId: string, s: MaskStroke): void; clearMasks(frameId: string): void;
   setAdjust(p: Partial<Adjustments>, commit?: boolean): void; autoAdjust(): void; resetAdjust(): void; setCrop(r: Rect | null): void; addRetouch(s: RetouchStroke): Promise<void>; clearRetouch(): Promise<void>;
+  applyPreset(p: Preset): void; savePreset(name: string): Promise<void>; deletePreset(id: string): Promise<void>; saveDiagnostics(): Promise<void>;
   setStack(mut: (s: StackSettings) => void, commit?: boolean): void; setExperience(e: Project['experience']): void; rename(name: string): void; autoSelect(silent?: boolean): number;
   startStack(): Promise<void>; cancelStack(): void; undo(): Promise<void>; redo(): Promise<void>; commit(label: string): void;
   /** Offers to save unsaved work. Resolves false when the user cancels, so the caller must not continue. */
@@ -56,10 +60,15 @@ const median = (v: number[]) => { const s = [...v].sort((a, b) => a - b); return
 export const useApp = create<State>((set, get) => {
   const touch = (mut: (p: Project) => void, dirty = true) => { const p = get().project; if (!p) return; const next = { ...p }; mut(next); set({ project: next, dirty: dirty || get().dirty }); };
   const snapshot = (label: string): Snapshot | null => { const p = get().project; if (!p) return null; const frames: Snapshot['frames'] = {}; for (const f of p.frames) frames[f.id] = { flag: f.flag, autoReason: f.autoReason, masks: f.masks, detections: f.detections };
-    return structuredClone({ label, frames, adjustments: p.adjustments, crop: p.crop, retouch: p.retouch, settings: p.settings }); };
+    return structuredClone({ label, frames, adjustments: p.adjustments, crop: p.crop, retouch: p.retouch, settings: p.settings, background: p.background ?? null }); };
   const restore = async (s: Snapshot) => { const p = get().project; if (!p) return; const retouchChanged = JSON.stringify(p.retouch) !== JSON.stringify(s.retouch);
     touch((n) => { n.frames = n.frames.map((f) => (s.frames[f.id] ? { ...f, ...structuredClone(s.frames[f.id]) } : f)); n.adjustments = s.adjustments; n.crop = s.crop; n.retouch = s.retouch; n.settings = s.settings; });
-    if (retouchChanged && p.result) { await engine.setRetouch(s.retouch); set({ resultVersion: get().resultVersion + 1 }); } };
+    if (retouchChanged && p.result) { await engine.setRetouch(s.retouch); set({ resultVersion: get().resultVersion + 1 }); }
+    const bgNow = p.background ?? null, bgThen = s.background ?? null;
+    if (JSON.stringify(bgNow) !== JSON.stringify(bgThen)) {
+      if (p.result) { set({ busy: 'Modelling the sky background' }); try { const r = await engine.setBackground(bgThen ?? { enabled: false, degree: bgNow?.degree ?? 2 }); touch((n) => { n.background = bgThen ?? undefined; if (n.result) n.result = { ...n.result, median: r.median, mad: r.mad }; }); set({ resultVersion: get().resultVersion + 1 }); } catch (e: any) { get().toast('error', e.message); } finally { set({ busy: null }); } }
+      else touch((n) => { n.background = bgThen ?? undefined; });
+    } };
   const patchFrame = (id: string, patch: Partial<Frame>) => { const p = get().project; if (!p) return; const i = p.frames.findIndex((f) => f.id === id); if (i < 0) return; const frames = p.frames.slice(); frames[i] = { ...frames[i], ...patch }; set({ project: { ...p, frames } }); };
 
   return {
@@ -92,8 +101,9 @@ export const useApp = create<State>((set, get) => {
         if (j.state === 'done' && j.result) { const res = j.result;
           touch((p) => { const fresh = !p.result; p.result = res; p.retouch = []; if (p.mode === 'deepsky' && (fresh || p.adjustments.stretch === 0)) p.adjustments = { ...p.adjustments, ...autoStretch(res.median, res.mad) }; });
           set({ alt: null, compareAlt: false, showResult: true, preview: null, resultVersion: get().resultVersion + 1, rightTab: get().project?.experience === 'beginner' ? 'adjust' : get().rightTab, undoStack: [], redoStack: [] });
+          if (get().settings.notifyDone !== false) void sf.notify('Stack finished', res.summary);
           get().toast('success', res.summary + (j.warnings.length ? `. ${j.warnings.length} warning${j.warnings.length === 1 ? '' : 's'} — see the processing panel.` : '.'));
-        } else if (j.state === 'error') { set({ preview: null }); get().toast('error', j.error ?? 'Stacking failed'); }
+        } else if (j.state === 'error') { set({ preview: null }); get().toast('error', j.error ?? 'Stacking failed'); if (get().settings.notifyDone !== false) void sf.notify('Stacking failed', j.error ?? 'The stack could not be completed.'); }
         else if (j.state === 'cancelled') { set({ preview: null }); get().toast('info', 'Stacking cancelled. Nothing was changed.'); }
       });
       engine.on('connected', async (restarted: boolean) => { try { set({ sys: await engine.sysInfo() }); } catch { /* ignore */ }
@@ -105,7 +115,8 @@ export const useApp = create<State>((set, get) => {
       useApp.subscribe((st, prev) => { if (st.dirty !== prev.dirty) void sf.setDirty(st.dirty); });
       await sf.connectEngine(); set({ ready: true, autosaves: await sf.autosaveList() });
       // Autosave: the project description (not the stacked pixels) is written every 45 seconds while there are unsaved changes.
-      setInterval(() => { const st = get(); const p = st.project; if (p && st.dirty && p.frames.length) void sf.autosaveWrite(p.id, JSON.stringify({ project: { ...p, result: null, retouch: [] }, path: st.projectPath, savedAt: Date.now() })); }, 45000);
+      // If the app or the computer goes down, Home offers to recover it at the next start.
+      setInterval(() => { const st = get(); const p = st.project; if (p && st.dirty && p.frames.length) void sf.autosaveWrite(p.id, JSON.stringify({ project: { ...p, result: null, retouch: [] }, path: st.projectPath, savedAt: Date.now() })); }, sf.autosaveMs || 45000);
     },
     async setSettings(p) { set({ settings: await sf.setSettings(p) }); },
     toast(kind, text, action) { const id = toastId++; set({ toasts: [...get().toasts, { id, kind, text, action }].slice(-4) }); setTimeout(() => get().dismiss(id), kind === 'error' ? 9000 : 5500); },
@@ -132,8 +143,11 @@ export const useApp = create<State>((set, get) => {
     step(delta) { const p = get().project; if (!p) return; const list = p.frames.filter((f) => f.kind === 'light' && (get().filter === 'all' || f.flag === get().filter)); if (!list.length) return; const i = list.findIndex((f) => f.id === get().selectedId); set({ selectedId: list[Math.max(0, Math.min(list.length - 1, (i < 0 ? 0 : i) + delta))].id }); },
     commit(label) {
       // Rapid repeats of the same action (key-repeat on a slider, a burst of brush dabs) collapse into one undo step.
-      const now = Date.now(); const st = get().undoStack; if (st.length && st[st.length - 1].label === label && now - lastCommit < 900 && !get().redoStack.length) { lastCommit = now; return; }
-      lastCommit = now; const s = snapshot(label); if (s) set({ undoStack: [...st.slice(-79), s], redoStack: [] });
+      // The pause that separates two steps is measured from when the screen has caught up with the previous change, not from when the change was
+      // requested: on a slow computer the redraw after one key press can take longer than the pause itself, and a held key must still be one step.
+      const settle = () => { if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => setTimeout(() => { lastCommit = Date.now(); }, 0)); };
+      const now = Date.now(); const st = get().undoStack; if (st.length && st[st.length - 1].label === label && now - lastCommit < 900 && !get().redoStack.length) { lastCommit = now; settle(); return; }
+      lastCommit = now; settle(); const s = snapshot(label); if (s) set({ undoStack: [...st.slice(-79), s], redoStack: [] });
     },
     setFlag(ids, flag) { const s = new Set(ids); get().commit(flag === 'rejected' ? 'Reject frames' : 'Restore frames'); touch((n) => { n.frames = n.frames.map((f) => (s.has(f.id) ? { ...f, flag, autoReason: undefined, userKeep: flag === 'accepted' && (f.autoReason || f.userKeep) ? true : f.userKeep } : f)); }); },
     toggleDetection(frameId, detId) { get().commit('Toggle trail removal'); touch((n) => { n.frames = n.frames.map((f) => (f.id === frameId ? { ...f, detections: f.detections?.map((d) => (d.id === detId ? { ...d, enabled: !d.enabled } : d)) } : f)); }); },
@@ -145,6 +159,24 @@ export const useApp = create<State>((set, get) => {
     setCrop(r) { get().commit(r ? 'Crop' : 'Remove crop'); touch((n) => { n.crop = r; }); },
     async addRetouch(s) { const p = get().project; if (!p?.result) return; get().commit(s.tool === 'heal' ? 'Heal' : 'Clone'); try { const r = await engine.setRetouch([...p.retouch, s]); touch((n) => { n.retouch = r.strokes; }); set({ resultVersion: get().resultVersion + 1 }); } catch (e: any) { get().toast('error', e.message); } },
     async clearRetouch() { const p = get().project; if (!p?.retouch.length) return; get().commit('Clear retouching'); await engine.setRetouch([]); touch((n) => { n.retouch = []; }); set({ resultVersion: get().resultVersion + 1 }); },
+    applyPreset(pr) { const p = get().project; if (!p || pr.mode !== p.mode) return; get().commit(`Apply preset “${pr.name}”`); touch((n) => { const s = structuredClone(n.settings); applyPreset(s, pr); n.settings = s; }); },
+    async savePreset(name) { const p = get().project; const nm = name.trim(); if (!p || !nm) return; const mine = (get().settings.presets ?? []).filter((x) => !(x.mode === p.mode && x.name.toLowerCase() === nm.toLowerCase()));
+      await get().setSettings({ presets: [...mine, { id: uid(), name: nm, mode: p.mode, description: 'Saved by you.', builtin: false, settings: structuredClone(p.settings) }] }); set({ modal: null }); get().toast('success', `Preset “${nm}” saved.`); },
+    async deletePreset(id) { await get().setSettings({ presets: (get().settings.presets ?? []).filter((x) => x.id !== id) }); },
+    async saveDiagnostics() {
+      const path = await sf.save({ title: 'Save diagnostics report', defaultName: 'StackFlow Studio diagnostics.md', ext: 'md', label: 'Markdown document' }); if (!path) return;
+      const st = get(); const sys = st.sys; const v = await sf.versions(); const cache = await sf.cacheInfo(); let colour: string;
+      try { const r = adjustSelfTest(); colour = `${r.ok ? 'agree' : 'DO NOT AGREE'} — largest difference ${r.maxDiff} of 255 over ${r.cases} test colours (renderer: ${r.renderer})`; } catch (e: any) { colour = `could not be checked (${e.message})`; }
+      const s = st.settings; const job = st.job; const p = st.project;
+      const lines = ['# StackFlow Studio diagnostics', '', `Created ${new Date().toISOString()}. This report contains no file names, folder names or photographs.`, '',
+        '## Application', '', `- Version: ${v.app}`, `- Runtime: Electron ${v.electron}, Chromium ${v.chrome}, Node ${v.node}`, `- System: ${v.os} (${v.arch})`, '',
+        '## Hardware', '', `- Processor: ${sys?.cpuModel ?? 'unknown'} (${sys?.threads ?? '?'} logical cores)`, `- Memory: ${sys ? (sys.ramTotal / 2 ** 30).toFixed(1) + ' GB' : 'unknown'}`, `- Display GPU: ${st.displayGpu || 'unknown'}`,
+        ...(sys?.gpus ?? []).map((g) => `- GPU reported by the engine: ${g.name}${g.vramTotal ? `, ${(g.vramTotal / 2 ** 30).toFixed(1)} GB` : ''}`), `- Stacking runs on: ${sys?.compute.gpuNote ?? 'the CPU'}`, '',
+        '## Checks', '', `- Viewer and export colour maths: ${colour}`, `- Processing engine: ${sys ? 'running' : 'not connected'}`, '',
+        '## Settings', '', `- Theme: ${s.theme}; motion: ${s.reducedMotion}; reduced transparency: ${s.reducedTransparency ? 'on' : 'off'}`, `- Worker threads: ${s.threads || 'automatic'}; memory for stacking: ${s.memoryGb ? s.memoryGb + ' GB' : 'automatic'}`, `- Default experience: ${s.experience}; export format: ${s.exportFormat}; notify when finished: ${s.notifyDone === false ? 'off' : 'on'}`, `- Saved presets: ${(s.presets ?? []).length}`, `- Thumbnail cache: ${(cache.bytes / 2 ** 20).toFixed(1)} MB in ${cache.files} files`, '',
+        '## Current session', '', p ? `- Open project: ${MODES[p.mode].title}, ${p.frames.length} frames (${p.frames.filter((f) => f.status === 'error').length} unreadable), ${p.result ? `result ${p.result.width} × ${p.result.height} px` : 'no result yet'}` : '- No project open',
+        job ? `- Last job: ${job.state}${job.stage ? `, stage “${job.stage}”` : ''}${job.error ? `, error: ${job.error}` : ''}; ${job.warnings.length} warnings` : '- No stacking job in this session', p?.result?.seconds ? `- Last stack took ${hms(p.result.seconds)}` : ''].filter((x) => x !== '');
+      try { await sf.writeText(path, lines.join('\n') + '\n'); get().toast('success', 'Diagnostics report saved.'); } catch (e: any) { get().toast('error', `The report could not be saved: ${e.message}`); } },
     setStack(mut, commit = true) { if (commit) get().commit('Change stacking settings'); touch((n) => { const s = structuredClone(n.settings); mut(s); n.settings = s; }); },
     setExperience(e) { touch((n) => { n.experience = e; }); void get().setSettings({ experience: e }); },
     rename(name) { touch((n) => { n.name = name.trim() || n.name; }); },
@@ -190,7 +222,7 @@ export const useApp = create<State>((set, get) => {
     async saveReport() { const p = get().project; if (!p?.result) return; const path = await sf.save({ title: 'Save processing report', defaultName: `${p.name.replace(/[<>:"/\\|?*]/g, '')} report.md`, ext: 'md', label: 'Markdown document' }); if (!path) return;
       try { await sf.writeText(path, reportMarkdown(p, get().job)); get().toast('success', 'Report saved.', { label: 'Show in folder', run: () => void sf.showInFolder(path) }); } catch (e: any) { get().toast('error', `The report could not be saved: ${e.message}`); } },
     async recover(id) { const a = await sf.autosaveRead(id); if (!a) { get().toast('error', 'That autosave can no longer be read.'); set({ autosaves: await sf.autosaveList() }); return; } if (!(await get().guardUnsaved())) return; void engine.resetResult();
-      const p = a.project; p.frames = p.frames.map((f) => ({ ...f, status: 'pending' as const, thumb: undefined, error: undefined })); p.result = null; p.retouch = [];
+      const p = a.project; p.adjustments = { ...defaultAdjustments(), ...p.adjustments }; p.settings = withCurrentDefaults(p.settings); p.frames = p.frames.map((f) => ({ ...f, status: 'pending' as const, thumb: undefined, error: undefined })); p.result = null; p.retouch = [];
       set({ project: p, projectPath: a.path, dirty: true, view: 'editor', selectedId: p.frames.find((f) => f.kind === 'light')?.id ?? null, showResult: false, compare: false, tool: 'pan', job: null, preview: null, undoStack: [], redoStack: [], rightTab: 'stack', alt: null, compareAlt: false, smart: null });
       await engine.addFrames(p.frames.map((f) => ({ id: f.id, path: f.path }))); get().toast('info', 'Recovered. Frames, selections, masks and settings are back; stack again to recreate the image.'); },
     async discardAutosave(id) { await sf.autosaveClear(id); set({ autosaves: await sf.autosaveList() }); },
@@ -216,7 +248,7 @@ export const useApp = create<State>((set, get) => {
     },
     async open(pathArg) {
       if (!(await get().guardUnsaved())) return; const path = pathArg ?? (await sf.openProject()); if (!path) return; set({ busy: 'Opening project' });
-      try { const r = await engine.loadProject(path); const p = r.project; p.frames = p.frames.map((f) => ({ ...f, status: 'pending' as const, thumb: undefined, error: undefined }));
+      try { const r = await engine.loadProject(path); const p = r.project; p.adjustments = { ...defaultAdjustments(), ...p.adjustments }; p.settings = withCurrentDefaults(p.settings); p.frames = p.frames.map((f) => ({ ...f, status: 'pending' as const, thumb: undefined, error: undefined }));
         set({ alt: null, compareAlt: false, smart: null, project: p, projectPath: path, dirty: false, view: 'editor', selectedId: p.frames.find((f) => f.kind === 'light')?.id ?? null, showResult: r.resultLoaded, compare: false, tool: 'pan', job: null, preview: null, undoStack: [], redoStack: [], resultVersion: get().resultVersion + 1, rightTab: r.resultLoaded ? 'adjust' : 'stack' });
         await engine.addFrames(p.frames.map((f) => ({ id: f.id, path: f.path }))); if (r.warning) get().toast('warn', r.warning);
         await get().setSettings({ recent: [{ path, name: p.name, mode: p.mode, thumb: get().settings.recent.find((x) => x.path === path)?.thumb, updatedAt: Date.now() }, ...get().settings.recent.filter((x) => x.path !== path)].slice(0, 12) });
@@ -232,6 +264,7 @@ export const useApp = create<State>((set, get) => {
     },
   };
 });
+useApp.subscribe((s, prev) => { if (s.undoStack !== prev.undoStack || s.redoStack !== prev.redoStack) bumpHistory(); });
 
 const hms = (sec: number) => { const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), r = Math.round(sec % 60); return h ? `${h} h ${m} min` : m ? `${m} min ${r} s` : `${r} s`; };
 export { hms };

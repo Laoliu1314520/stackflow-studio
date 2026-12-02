@@ -1,4 +1,5 @@
 // Types shared by the engine, the main process and the UI.
+import type { Preset } from './presets';
 
 export type Mode = 'trails' | 'deepsky' | 'macro';
 export type FrameKind = 'light' | 'dark' | 'flat' | 'bias';
@@ -133,6 +134,12 @@ export interface Adjustments {
   saturation: number; // 0..2
   temperature: number; // -1..1
   tint: number; // -1..1
+  /** -1..1: darkens (negative, recovers bright areas) or brightens the bright tones; black and white stay where they are. Absent in projects saved before 1.1. */
+  highlights?: number;
+  /** -1..1: deepens or lifts the dark tones; black and white stay where they are. */
+  shadows?: number;
+  /** -1..1: saturation change that acts most on muted colours and least on colours that are already strong. */
+  vibrance?: number;
 }
 
 export interface Rect { x: number; y: number; w: number; h: number }
@@ -246,6 +253,10 @@ export interface Settings {
   threads: number; // 0 = auto
   memoryGb: number; // 0 = auto
   exportFormat: ExportOptions['format'];
+  /** Tell the user when a stack finishes while the window is in the background. Absent = on. */
+  notifyDone?: boolean;
+  /** Presets the user saved. */
+  presets?: Preset[];
   lastDir?: string;
   recent: { path: string; name: string; mode: Mode; thumb?: string; updatedAt: number }[];
 }
@@ -255,8 +266,14 @@ export const FITS_EXT = ['fits', 'fit', 'fts'];
 export const BITMAP_EXT = ['jpg', 'jpeg', 'png', 'tif', 'tiff', 'webp'];
 export const IMAGE_EXT = [...BITMAP_EXT, ...FITS_EXT, ...RAW_EXT];
 
+/** Fills in settings that a project saved by an older version does not have with their current defaults; everything the file does contain is kept. */
+export function withCurrentDefaults(s: Partial<StackSettings> | undefined): StackSettings {
+  const d = defaultSettings();
+  return { common: { ...d.common, ...s?.common }, trails: { ...d.trails, ...s?.trails }, deepsky: { ...d.deepsky, ...s?.deepsky }, macro: { ...d.macro, ...s?.macro } };
+}
+
 export const defaultAdjustments = (): Adjustments => ({
-  exposure: 0, contrast: 0, blacks: 0, whites: 1, stretch: 0, saturation: 1, temperature: 0, tint: 0,
+  exposure: 0, contrast: 0, blacks: 0, whites: 1, stretch: 0, saturation: 1, temperature: 0, tint: 0, highlights: 0, shadows: 0, vibrance: 0,
 });
 
 export const defaultSettings = (): StackSettings => ({

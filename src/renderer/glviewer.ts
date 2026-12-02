@@ -36,7 +36,7 @@ export class GLViewer {
     const gl = this.canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance' }); if (!gl) throw new Error('WebGL 2 is not available, so the image viewer cannot start');
     this.gl = gl; const mk = (type: number, src: string) => { const s = gl.createShader(type)!; gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error('Viewer shader: ' + gl.getShaderInfoLog(s)); return s; };
     const p = gl.createProgram()!; gl.attachShader(p, mk(gl.VERTEX_SHADER, VS)); gl.attachShader(p, mk(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('Viewer program: ' + gl.getProgramInfoLog(p));
-    this.prog = p; for (const n of ['uRect', 'uView', 'uSize', 'uTex', 'uGain', 'uBlack', 'uRange', 'uMtf', 'uContrast', 'uSaturation']) this.loc[n] = gl.getUniformLocation(p, n);
+    this.prog = p; for (const n of ['uRect', 'uView', 'uSize', 'uTex', 'uGain', 'uBlack', 'uRange', 'uMtf', 'uContrast', 'uSaturation', 'uShadows', 'uHighlights', 'uVibrance']) this.loc[n] = gl.getUniformLocation(p, n);
     this.vao = gl.createVertexArray()!; gl.bindVertexArray(this.vao); const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
     const a = gl.getAttribLocation(p, 'aPos'); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
     const dbg = gl.getExtension('WEBGL_debug_renderer_info'); this.gpuName = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : String(gl.getParameter(gl.RENDERER));
@@ -134,7 +134,7 @@ export class GLViewer {
     if (this.after && this.adjust) {
       gl.useProgram(this.prog); gl.bindVertexArray(this.vao); gl.activeTexture(gl.TEXTURE0); gl.uniform1i(this.loc.uTex, 0);
       gl.uniform3f(this.loc.uView, this.cur.scale, this.cur.x, this.cur.y); gl.uniform2f(this.loc.uSize, this.cssW, this.cssH); const p = this.adjust;
-      gl.uniform3f(this.loc.uGain, p.gain[0], p.gain[1], p.gain[2]); gl.uniform1f(this.loc.uBlack, p.black); gl.uniform1f(this.loc.uRange, p.range); gl.uniform1f(this.loc.uMtf, p.mtf); gl.uniform1f(this.loc.uContrast, p.contrast); gl.uniform1f(this.loc.uSaturation, p.saturation);
+      gl.uniform3f(this.loc.uGain, p.gain[0], p.gain[1], p.gain[2]); gl.uniform1f(this.loc.uBlack, p.black); gl.uniform1f(this.loc.uRange, p.range); gl.uniform1f(this.loc.uMtf, p.mtf); gl.uniform1f(this.loc.uContrast, p.contrast); gl.uniform1f(this.loc.uSaturation, p.saturation); gl.uniform1f(this.loc.uShadows, p.shadows); gl.uniform1f(this.loc.uHighlights, p.highlights); gl.uniform1f(this.loc.uVibrance, p.vibrance);
       const sx = this.before && this.split !== null ? this.split * this.cssW : 0;
       if (this.before && this.split !== null) this.drawSource(this.before, 0, sx);
       this.drawSource(this.after, sx, this.cssW);

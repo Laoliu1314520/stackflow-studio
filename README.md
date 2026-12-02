@@ -2,11 +2,23 @@
 
 Desktop application for three kinds of photographic stacking, with a Liquid Glass interface:
 
-- **Star Trails** — lighten blending, gap filling, comet mode, airplane and satellite trail detection and masking.
-- **Deep Sky** — star detection, star-pattern alignment, dark / flat / bias calibration, average, trimmed average and kappa-sigma stacking.
-- **Macro Focus** — slice-to-slice alignment (drift, rotation, focus breathing), Laplacian-pyramid and weighted-average fusion.
+- **Star Trails** — lighten blending with a clean (averaged) background, sky equalisation, gap filling, comet and reverse-comet modes, airplane and satellite trail detection and masking.
+- **Deep Sky** — star detection, star-pattern alignment, dark / flat / bias calibration, average, trimmed average and kappa-sigma stacking, quality weighting, sky-gradient removal.
+- **Macro Focus** — slice-to-slice alignment (drift, rotation, focus breathing), Laplacian-pyramid and weighted-average fusion, halo suppression.
+- **For all three** — frame quality scores with reasons, smart folder import, method comparison, processing reports, presets, non-destructive tone and colour adjustments, retouching, autosave and crash recovery.
 
-Version 0.1.0. Windows 10/11 x64 is the release target; the same code runs on Linux, where the automated tests run.
+Version 1.1.0 ("1.1 Professional"). Windows 10/11 x64 is the release target; the same code runs on Linux, where the automated tests run.
+
+| Document | What it is |
+|---|---|
+| [docs/USER-GUIDE.md](docs/USER-GUIDE.md) | How to use the application (also built into it: Settings → Help) |
+| [docs/RELEASE-NOTES.md](docs/RELEASE-NOTES.md) | What changed in 1.1 |
+| [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md) | What it does not do and what is unverified |
+| [docs/TEST-REPORT.md](docs/TEST-REPORT.md) | What was tested, how, and what was not |
+| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | Measured performance before and after |
+| [docs/ISSUES.md](docs/ISSUES.md) | Issue tracker |
+| [docs/LICENSES.md](docs/LICENSES.md) | Dependencies and their licences |
+| [docs/FUTURE.md](docs/FUTURE.md) | Recommended next steps |
 
 ## Architecture, and why
 
@@ -43,9 +55,13 @@ The UI talks to the engine directly over a `MessagePort`; nothing heavy passes t
 npm install
 npm install --os=win32 --cpu=x64 sharp      # adds the Windows image-library binary for packaging
 npm run art                                 # renders the three Home pictures with the engine
-npm test                                    # engine and file-format tests
-xvfb-run -a node tests/e2e/run.mjs          # end-to-end test of the real app (on Linux; `npm run build` first)
+npm test                                    # numerical tests: engines, file formats, frame assessment, adjustments
+npm run build                               # main process, engine, interface and the offline user guide
+xvfb-run -a node tests/e2e/run.mjs          # end-to-end test of the real app (on Linux)
+xvfb-run -a node tests/e2e/recovery.mjs     # autosave and crash recovery
+node scripts/run-bench.mjs <label>          # benchmark, written to docs/bench/<label>.json
 npm run package                             # release/StackFlow-Studio-Setup-<version>.exe and a portable zip
+node scripts/package-check.mjs              # the packaged application tree with a Linux runtime, for running the e2e suite against it
 ```
 
 Packaging needs `makensis` (NSIS 3) and `7z` on the PATH, and the Electron Windows runtime (downloaded automatically if absent).
@@ -56,17 +72,10 @@ Packaging needs `makensis` (NSIS 3) and `7z` on the PATH, and the Electron Windo
 - Adjustments, crop, masks and retouching are stored as instructions in the project and applied to the stack output; they never alter it.
 - A project is `name.sfproj` (JSON) plus `name.sfproj.data` (the stacked image as 32-bit float). Both are written to a temporary file first and renamed.
 - Closing the window, opening another project or starting a new one with unsaved changes asks first.
+- Unsaved project state is autosaved every 45 seconds and offered for recovery after an unclean exit.
+- The end-to-end suite verifies that every imported source file has the same bytes and timestamp after all workflows.
 - The installer is per-user and needs no administrator rights. Uninstalling removes only the program's own files and asks before removing settings.
 
-## Known limitations of 0.1.0
+## Known limitations
 
-- **Stacking runs on the CPU.** GPU-accelerated stacking is not implemented; the GPU renders the viewer. Settings and the Professional panel say so. GPU load and video-memory readings are shown only when `nvidia-smi` is available.
-- **Not yet run on Windows by the developer.** The installer and executable were built and inspected, and the same application tree passes the end-to-end tests on Linux, but installation and first launch on Windows have not been verified.
-- **The installer is unsigned**, so Windows SmartScreen will warn on first run.
-- **Frame rate while stacking is unverified on real hardware.** In the GPU-less test environment the UI thread stayed free (timer lag median 0 ms, 95th percentile under 3 ms) but frames were composited in software and dropped to 4–10 per second.
-- RAW files: whatever LibRaw decodes. Nikon High Efficiency (HE / HE*) compression is not supported by LibRaw; lossless-compressed and uncompressed NEF are. Tested with one Nikon D3S NEF and one Sony ARW; no Z8 file was available.
-- Calibration frames are applied after demosaicing (in linear RGB), not on the sensor mosaic. FITS colour (Bayer) frames use bilinear demosaicing.
-- 16-bit and float TIFF/PNG inputs are read as sRGB / linear sRGB; embedded wide-gamut profiles are not converted. 8-bit files are converted by libvips.
-- No median stacking, no drizzle, no mosaics, no plate solving. Deep-sky normalisation matches background level only.
-- Airplane / satellite classification is a heuristic (blinking or parallel lights mean airplane). Meteors are detected as trails; switch a detection to Kept to preserve one.
-- Largest classic TIFF is 4 GB; frames of different pixel sizes cannot be mixed in one stack.
+Stacking runs on the processor (no GPU stacking); the application has not been started on Windows; the installer is unsigned; no Nikon Z8 or ZWO ASI2600MC file was available for testing. The complete list, including which planned features are not in 1.1, is in [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md).

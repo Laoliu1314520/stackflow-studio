@@ -10,6 +10,6 @@ Ordered by how much they would improve real photographic work.
 6. **Macro**: depth-map fusion with an editable depth map, retouching from a chosen source slice, ghost detection.
 7. **Star trails**: sky / foreground segmentation with separate processing, recovery of masked trail segments from neighbouring frames, timelapse export.
 8. **Deep sky**: star-flux normalisation, drizzle, mosaics, plate solving, star masks and star reduction, multi-session projects.
-9. **Editing**: curves, local masks, noise reduction and sharpening need neighbourhood operations in the viewer shader and in export; highlights, shadows, vibrance and vignette are point operations and straightforward to add to `shared/adjust.ts`.
-10. **Batch queue and presets**, notifications when a job ends.
+9. **Editing**: curves, clarity, noise reduction, sharpening, rotation, vignette correction and local masks. All but rotation need neighbourhood operations in both the viewer shader and export; the point operations (highlights, shadows, vibrance) were added in 1.1 in `shared/adjust.ts`, which is the pattern to follow.
+10. **Batch queue** with automatic export, built on the presets and reports added in 1.1; mid-stack checkpoints so an interrupted long stack can resume.
 11. **Code signing** for the installer and executable, so Windows SmartScreen does not warn.

@@ -110,7 +110,7 @@ describe('frame assessment', () => {
     expect(codes(a, 'f3')).toEqual(['straylight:reject']); expect(codes(a, 'f5')).toEqual(['clouds:reject']); expect(codes(a, 'f1')).toEqual([]); expect([...a.values()].filter((x) => x.issues.some((i) => i.code === 'duplicate')).length).toBe(0);
   });
   it('macro: a slice far less sharp than its neighbours is camera shake; end slices with little in focus are not', () => {
-    const sh = [0.05, 0.12, 0.2, 0.22, 0.04, 0.21, 0.15, 0.06]; const fr = sh.map((s, i) => mk(i, { sharpness: s, stars: 0 })); const a = assessFrames(fr, 'macro');
+    const sh = [0.04, 0.14, 0.2, 0.22, 0.04, 0.21, 0.15, 0.05]; const fr = sh.map((s, i) => mk(i, { sharpness: s, stars: 0 })); const a = assessFrames(fr, 'macro');
     expect(codes(a, 'f4')).toEqual(['shake:reject']); expect(codes(a, 'f0')).toEqual([]); expect(codes(a, 'f7')).toEqual([]); expect(a.get('f3')!.score).toBe(100);
   });
   it('lens fogging is recognised as a trend over the sequence', () => {

@@ -4,7 +4,7 @@ import { ChevronsLeftRight } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as RPE } from 'react';
 import { create } from 'zustand';
 import { adjustParams } from '../shared/adjust';
-import type { Rect } from '../shared/types';
+import { defaultAdjustments, type Rect } from '../shared/types';
 import { engine, mediaUrl, sf } from './api';
 import { GlassCard, SPRING } from './glass';
 import { GLViewer, type Source, type ViewState } from './glviewer';
@@ -87,7 +87,7 @@ export function Viewer() {
     return () => { dead = true; window.clearTimeout(t); };
   }, [srcKey, s.resultVersion, refFrame?.id]);
 
-  const adj = useMemo(() => adjustParams(p?.adjustments ?? { exposure: 0, contrast: 0, blacks: 0, whites: 1, stretch: 0, saturation: 1, temperature: 0, tint: 0 }), [p?.adjustments]);
+  const adj = useMemo(() => adjustParams(p?.adjustments ?? defaultAdjustments()), [p?.adjustments]);
   useEffect(() => { viewerRef.current?.setAdjust(adj); }, [adj]);
   useEffect(() => { viewerRef.current?.setSplit(refFrame && ready ? split : null); }, [split, refFrame?.id, ready]);
   useEffect(() => { if (s.compare || s.compareAlt) { setSplit(0.96); const c = animate(0.96, 0.5, { ...SPRING.space, onUpdate: setSplit }); return () => c.stop(); } }, [s.compare, s.compareAlt]);

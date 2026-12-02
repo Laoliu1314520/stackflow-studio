@@ -3,6 +3,7 @@
 import { AnimatePresence, motion, type HTMLMotionProps } from 'motion/react';
 import { Check, ChevronDown, X } from 'lucide-react';
 import { createContext, forwardRef, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { historyGen } from './historygen';
 import { createPortal } from 'react-dom';
 import { create } from 'zustand';
 
@@ -61,15 +62,19 @@ export function GlassSidebar({ side, title, actions, children }: { side: 'left' 
 export interface SliderProps { label: string; value: number; min: number; max: number; step?: number; defaultValue?: number; format?: (v: number) => string; onChange: (v: number) => void; onStart?: () => void; disabled?: boolean; bare?: boolean }
 export function GlassSlider({ label, value, min, max, step = 0.01, defaultValue, format, onChange, onStart, disabled, bare }: SliderProps) {
   const ref = useRef<HTMLDivElement>(null); const [drag, setDrag] = useState(false); const id = useId();
+  // A run of arrow-key presses is one adjustment (one undo step). The run ends with a pause, any other key, a click or leaving the control.
+  // The pause is read from the key events' own times, so a slow redraw between two presses of a held key cannot split the run.
+  const lastKey = useRef(-1e12); const runGen = useRef(-1);
   const snap = (v: number) => { const s = Math.round((v - min) / step) * step + min; return Math.min(max, Math.max(min, Number(s.toFixed(6)))); };
   const fromEvent = (e: React.PointerEvent) => { const r = ref.current!.getBoundingClientRect(); return snap(min + ((e.clientX - r.left - 9) / (r.width - 18)) * (max - min)); };
   const t = (value - min) / (max - min); const zero = min < 0 && max > 0 ? -min / (max - min) : 0; const a = Math.min(t, zero), b = Math.max(t, zero);
   const track = (
     <div ref={ref} className={cx('slider', drag && 'dragging')} role="slider" tabIndex={disabled ? -1 : 0} aria-labelledby={id} aria-valuemin={min} aria-valuemax={max} aria-valuenow={value} aria-disabled={disabled}
-      onPointerDown={(e) => { if (disabled) return; e.currentTarget.setPointerCapture(e.pointerId); setDrag(true); onStart?.(); onChange(fromEvent(e)); }}
+      onPointerDown={(e) => { if (disabled) return; lastKey.current = -1e12; e.currentTarget.setPointerCapture(e.pointerId); setDrag(true); onStart?.(); onChange(fromEvent(e)); }}
+      onBlur={() => { lastKey.current = -1e12; }}
       onPointerMove={(e) => { if (drag) onChange(fromEvent(e)); }} onPointerUp={() => setDrag(false)} onPointerCancel={() => setDrag(false)}
       onDoubleClick={() => { if (!disabled && defaultValue !== undefined) { onStart?.(); onChange(defaultValue); } }}
-      onKeyDown={(e) => { if (disabled) return; const d = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -1 : 0; if (!d) return; e.preventDefault(); onStart?.(); onChange(snap(value + d * step * (e.shiftKey ? 10 : 1))); }}>
+      onKeyDown={(e) => { if (disabled) return; const d = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -1 : 0; if (!d) { if (!['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) lastKey.current = -1e12; return; } e.preventDefault(); const cont = e.timeStamp - lastKey.current < 2500 && runGen.current === historyGen(); lastKey.current = e.timeStamp; if (!cont) { onStart?.(); runGen.current = historyGen(); } onChange(snap(value + d * step * (e.shiftKey ? 10 : 1))); }}>
       <div className="track" /><div className="fill" style={{ left: `calc(9px + (100% - 18px) * ${a})`, width: `calc((100% - 18px) * ${b - a})` }} /><div className="thumb" style={{ left: `calc(9px + (100% - 18px) * ${t})` }} />
     </div>
   );

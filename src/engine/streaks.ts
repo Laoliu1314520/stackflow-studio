@@ -7,8 +7,56 @@ export interface Streak { x0: number; y0: number; x1: number; y1: number; width:
 
 interface Comp { n: number; cx: number; cy: number; ang: number; tmin: number; tmax: number; wid: number; rms: number; sum: number }
 
-/** 8-connected components of a binary plane with PCA line statistics (optionally weighted by `val`). */
-function components(bin: Uint8Array, w: number, h: number, minPix: number, val?: Float32Array): Comp[] {
+/** PCA line statistics of a set of pixels. */
+function lineStats(xs: ArrayLike<number>, ys: ArrayLike<number>, n: number, sum: number): Comp {
+  let cx = 0, cy = 0; for (let k = 0; k < n; k++) { cx += xs[k]; cy += ys[k]; } cx /= n; cy /= n;
+  let mxx = 0, myy = 0, mxy = 0; for (let k = 0; k < n; k++) { const ex = xs[k] - cx, ey = ys[k] - cy; mxx += ex * ex; myy += ey * ey; mxy += ex * ey; }
+  mxx /= n; myy /= n; mxy /= n; const ang = 0.5 * Math.atan2(2 * mxy, mxx - myy); const ca = Math.cos(ang), sa = Math.sin(ang);
+  let tmin = Infinity, tmax = -Infinity, smin = Infinity, smax = -Infinity, ss = 0;
+  for (let k = 0; k < n; k++) { const ex = xs[k] - cx, ey = ys[k] - cy; const t = ex * ca + ey * sa, u = -ex * sa + ey * ca; if (t < tmin) tmin = t; if (t > tmax) tmax = t; if (u < smin) smin = u; if (u > smax) smax = u; ss += u * u; }
+  return { n, cx, cy, ang, tmin, tmax, wid: smax - smin + 1, rms: Math.sqrt(ss / n), sum };
+}
+const lineLike = (c: Comp): boolean => { const L = c.tmax - c.tmin + 1; return L / Math.max(1, c.wid - 2) >= 2.2 && c.rms <= Math.max(2.6, 0.03 * L); };
+
+/**
+ * A connected shape that is not one line may be several trails touching (two satellites crossing, a trail running into another).
+ * Pulls straight lines out of it one at a time: the line through two of its pixels that passes through the most pixels wins, its pixels are
+ * removed, and the search repeats. A chord through a solid patch (cloud, glow) is refused: a trail has almost nothing beside it.
+ * Deterministic: the pixel pairs come from a fixed sequence.
+ */
+function splitLines(xs: number[], ys: number[], w: number, val: Float32Array | undefined, minLen: number): Comp[] {
+  let px = Int32Array.from(xs), py = Int32Array.from(ys); const out: Comp[] = []; let seed = (px.length * 2654435761) >>> 0;
+  const rnd = (m: number) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return Math.floor((seed / 4294967296) * m); };
+  for (let round = 0; round < 4 && px.length >= minLen; round++) {
+    const n = px.length; let best = 0, bx = 0, by = 0, bux = 1, buy = 0;
+    for (let it = 0; it < 220; it++) {
+      const a = rnd(n), b = rnd(n); const dx = px[b] - px[a], dy = py[b] - py[a]; const len = Math.hypot(dx, dy); if (len < minLen * 0.6) continue;
+      const ux = dx / len, uy = dy / len, ax = px[a], ay = py[a]; let cnt = 0; for (let k = 0; k < n; k++) { const d = (px[k] - ax) * uy - (py[k] - ay) * ux; if (d < 1.6 && d > -1.6) cnt++; }
+      if (cnt > best) { best = cnt; bx = ax; by = ay; bux = ux; buy = uy; }
+    }
+    if (best < minLen) break;
+    const ix: number[] = [], iy: number[] = [], kx: number[] = [], ky: number[] = []; let wide = 0, sum = 0;
+    for (let k = 0; k < n; k++) { const d = Math.abs((px[k] - bx) * buy - (py[k] - by) * bux); if (d <= 2) { ix.push(px[k]); iy.push(py[k]); if (val) sum += val[py[k] * w + px[k]]; } if (d <= 7) wide++; if (d > 3) { kx.push(px[k]); ky.push(py[k]); } }
+    px = Int32Array.from(kx); py = Int32Array.from(ky);
+    if (ix.length < wide * 0.55) continue;
+    const c = lineStats(ix, iy, ix.length, sum); if (lineLike(c)) out.push(c);
+  }
+  return out;
+}
+
+/** True when two of the lines cross or meet away from the ends of at least one of them: two trails, not the chords of one curved trail. */
+function crossing(parts: Comp[]): boolean {
+  for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) { const a = parts[i], b = parts[j];
+    const ax = Math.cos(a.ang), ay = Math.sin(a.ang), bx = Math.cos(b.ang), by = Math.sin(b.ang); const det = ax * by - ay * bx; if (Math.abs(det) < 0.12) continue;
+    const ex = b.cx - a.cx, ey = b.cy - a.cy; const t = (ex * by - ey * bx) / det, u = (ex * ay - ey * ax) / det;
+    const fa = (t - a.tmin) / Math.max(1, a.tmax - a.tmin), fb = (u - b.tmin) / Math.max(1, b.tmax - b.tmin);
+    if (fa < -0.02 || fa > 1.02 || fb < -0.02 || fb > 1.02) continue;
+    if ((fa > 0.08 && fa < 0.92) || (fb > 0.08 && fb < 0.92)) return true; }
+  return false;
+}
+
+/** 8-connected components of a binary plane with PCA line statistics (optionally weighted by `val`). With `split` > 0, shapes that are not one clean line are searched for crossing lines at least that long. */
+function components(bin: Uint8Array, w: number, h: number, minPix: number, val?: Float32Array, split = 0): Comp[] {
   const out: Comp[] = []; const stack = new Int32Array(w * h); const xs: number[] = [], ys: number[] = [];
   for (let s = 0; s < w * h; s++) {
     if (bin[s] !== 1) continue;
@@ -19,12 +67,9 @@ function components(bin: Uint8Array, w: number, h: number, minPix: number, val?:
         for (let dx = -1; dx <= 1; dx++) { const xx = x + dx; if (xx < 0 || xx >= w) continue; const j = yy * w + xx; if (bin[j] === 1) { bin[j] = 2; stack[sp++] = j; } } }
     }
     const n = xs.length; if (n < minPix) continue;
-    let cx = 0, cy = 0; for (let k = 0; k < n; k++) { cx += xs[k]; cy += ys[k]; } cx /= n; cy /= n;
-    let mxx = 0, myy = 0, mxy = 0; for (let k = 0; k < n; k++) { const ex = xs[k] - cx, ey = ys[k] - cy; mxx += ex * ex; myy += ey * ey; mxy += ex * ey; }
-    mxx /= n; myy /= n; mxy /= n; const ang = 0.5 * Math.atan2(2 * mxy, mxx - myy); const ca = Math.cos(ang), sa = Math.sin(ang);
-    let tmin = Infinity, tmax = -Infinity, smin = Infinity, smax = -Infinity, ss = 0;
-    for (let k = 0; k < n; k++) { const ex = xs[k] - cx, ey = ys[k] - cy; const t = ex * ca + ey * sa, u = -ex * sa + ey * ca; if (t < tmin) tmin = t; if (t > tmax) tmax = t; if (u < smin) smin = u; if (u > smax) smax = u; ss += u * u; }
-    out.push({ n, cx, cy, ang, tmin, tmax, wid: smax - smin + 1, rms: Math.sqrt(ss / n), sum });
+    const c = lineStats(xs, ys, n, sum);
+    if (split > 0 && n >= split && n <= 40000 && c.tmax - c.tmin + 1 >= split && (!lineLike(c) || (c.wid > 8 && c.rms > 2.6))) { const parts = splitLines(xs, ys, w, val, split); if (crossing(parts)) { for (const q of parts) out.push(q); continue; } }
+    out.push(c);
   }
   return out;
 }
@@ -56,7 +101,7 @@ export function findLines(raw: Uint8Array, diff: Float32Array, w: number, h: num
   const bin = new Uint8Array(w * h);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { if (!raw[y * w + x]) continue;
     for (let dy = -1; dy <= 1; dy++) { const yy = y + dy; if (yy < 0 || yy >= h) continue; for (let dx = -1; dx <= 1; dx++) { const xx = x + dx; if (xx >= 0 && xx < w) bin[yy * w + xx] = 1; } } }
-  const cand = components(bin, w, h, 5, diff).filter((c) => { const L = c.tmax - c.tmin + 1; return L >= Math.max(6, minLen * 0.2) && L / Math.max(1, c.wid - 2) >= 2.2 && c.rms <= Math.max(2.6, 0.03 * L); })
+  const cand = components(bin, w, h, 5, diff, Math.max(12, minLen)).filter((c) => c.tmax - c.tmin + 1 >= Math.max(6, minLen * 0.2) && lineLike(c))
     .sort((a, b) => (b.tmax - b.tmin) - (a.tmax - a.tmin));
   const used = new Uint8Array(cand.length); const out: Streak[] = [];
   for (let i = 0; i < cand.length; i++) {
@@ -79,7 +124,17 @@ export function findLines(raw: Uint8Array, diff: Float32Array, w: number, h: num
     out.push({ x0: a.cx + ox + tmin * ca, y0: a.cy + oy + tmin * sa, x1: a.cx + ox + tmax * ca, y1: a.cy + oy + tmax * sa, width, strength: sum / Math.max(1, n) / sigma,
       segments: segs, kind: (segs >= 3 && covered / L < 0.75) || lights >= 2 || width >= 9 ? 'airplane' : 'satellite' });
   }
-  return out;
+  // One object, one detection. A piece whose direction was measured slightly differently (dashes run together with something they cross)
+  // escapes the grouping above and would be counted as a second trail lying on the first. Fold it into the longer trail it lies on.
+  const len = (q: Streak) => Math.hypot(q.x1 - q.x0, q.y1 - q.y0); out.sort((p, q) => len(q) - len(p)); const gone = new Uint8Array(out.length);
+  for (let i = 0; i < out.length; i++) { if (gone[i]) continue; const l = out[i];
+    for (let j = i + 1; j < out.length; j++) { if (gone[j]) continue; const q = out[j]; const L = len(l) || 1, ql = len(q) || 1; const ux = (l.x1 - l.x0) / L, uy = (l.y1 - l.y0) / L;
+      if (Math.abs(((q.x1 - q.x0) * uy - (q.y1 - q.y0) * ux) / ql) > 0.09) continue; // not nearly parallel
+      const mx = (q.x0 + q.x1) / 2 - l.x0, my = (q.y0 + q.y1) / 2 - l.y0; if (Math.abs(mx * uy - my * ux) > 3 + l.width / 2) continue; // its middle is not on the longer trail
+      const t0 = (q.x0 - l.x0) * ux + (q.y0 - l.y0) * uy, t1 = (q.x1 - l.x0) * ux + (q.y1 - l.y0) * uy; const lo = Math.min(t0, t1), hi = Math.max(t0, t1); const gap = 0.1 * L + 10; if (hi < -gap || lo > L + gap) continue; // somewhere else along the line
+      const a = Math.min(0, lo), b = Math.max(L, hi); const x0 = l.x0 + a * ux, y0 = l.y0 + a * uy; l.x1 = l.x0 + b * ux; l.y1 = l.y0 + b * uy; l.x0 = x0; l.y0 = y0;
+      l.width = Math.max(l.width, Math.min(q.width, l.width * 1.5 + 2)); l.segments += q.segments; l.strength = Math.max(l.strength, q.strength); gone[j] = 1; } }
+  return out.filter((_, i) => !gone[i]);
 }
 
 /** Marks a thick line segment in a mask plane. */

@@ -22,7 +22,9 @@ export function assessFrames(frames: Frame[], mode: Mode): Map<string, FrameAsse
     if (mode === 'macro') {
       if (clip > 0.05) add('overexposed', 'warn', `Overexposed: ${pct(clip)} of the frame is clipped`);
       // each slice should be about as sharp as its neighbours; a sudden dip is movement, not focus position
-      const nb = [lights[i - 1], lights[i + 1]].filter(Boolean).map((n) => q(n).sharpness ?? 0); const ref = nb.length ? nb.reduce((a, b) => a + b, 0) / nb.length : 0;
+      // In a focus sweep the sharp area changes smoothly, so a slice far below BOTH its neighbours moved during the exposure.
+      // The first and last slices have only one neighbour and often little in focus; they are never judged this way.
+      const prev = lights[i - 1], next = lights[i + 1]; const ref = prev && next ? Math.min(q(prev).sharpness ?? 0, q(next).sharpness ?? 0) : 0;
       if (enough && ref > 0 && (m.sharpness ?? 0) < ref * 0.4) add('shake', 'reject', 'Much less sharp than the slices around it (camera shake or subject movement)');
     } else {
       if (enough && mBg > 0 && bg > Math.max(mBg * 4, mBg + 0.08)) add('straylight', 'reject', 'Far brighter than the other frames (stray light)');

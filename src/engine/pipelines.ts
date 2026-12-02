@@ -89,7 +89,8 @@ export async function stackTrails(ctx: JobCtx, input: TrailsInput): Promise<Stac
   const dark = await buildMaster(ctx, input.darks, common, 'dark'); const clean = st.cleanBackground && !comet;
   ctx.stage(st.removeStreaks ? 'Blending frames and removing trails' : 'Blending frames', lights.length);
   let acc: Img | null = null, mean: Float32Array | null = null, cnt: Float32Array | null = null, used = 0, planes = 0, sats = 0, integration = 0; const PROXY = 1400; let refMedian: number[] | null = null; const sigmas: number[] = []; const dropped: { name: string; reason: string }[] = [];
-  const args = (fr: FrameRef): DecodeArgs => ({ path: fr.path, demosaic: common.demosaic, dark: dark?.data, calibW: dark?.w, calibH: dark?.h, streakProxy: st.removeStreaks ? PROXY : undefined, stats: true });
+  const free: Float32Array[] = []; // frame buffers that have been blended and can be filled again
+  const args = (fr: FrameRef): DecodeArgs => ({ path: fr.path, demosaic: common.demosaic, dark: dark?.data, calibW: dark?.w, calibH: dark?.h, streakProxy: st.removeStreaks ? PROXY : undefined, stats: true, reuse: free.pop() });
   type Item = { fr: FrameRef; res: DecodeResult };
   const process = async (cur: Item, prev: Proxy | undefined, next: Proxy | undefined): Promise<void> => {
     const { img } = cur.res;
@@ -110,7 +111,7 @@ export async function stackTrails(ctx: JobCtx, input: TrailsInput): Promise<Stac
     const med = cur.res.median ?? []; if (!refMedian) refMedian = med; const offset = st.equalize && med.length ? med.map((m, k) => Math.max(-0.2, Math.min(0.2, (refMedian![k] ?? m) - m))) : undefined;
     const thr = (cur.res.lumMedian ?? 0) + (offset ? (offset[1] ?? 0) : 0) + Math.max(6 * (cur.res.lumSigma ?? 0), 0.02); if (cur.res.noise) sigmas.push(cur.res.noise);
     await ctx.pool.bands('accum', { src: img.data, acc: acc.data, w: acc.w, h: acc.h, c: acc.c, mode: st.blend === 'lighten' ? 'max' : comet ? 'comet' : 'gapfill', mask, mw, mh, decay: st.cometDecay, thr, soft: Math.max(thr, 0.02), offset, mean: mean ?? undefined, cnt: cnt ?? undefined }, acc.h);
-    used++; integration += cur.res.meta.exposure ?? 0; ctx.count({ accepted: 1 }); ctx.tick(); ctx.preview(acc);
+    used++; integration += cur.res.meta.exposure ?? 0; free.push(img.data); ctx.count({ accepted: 1 }); ctx.tick(); ctx.preview(acc);
   };
   let pending: Item | null = null, prevProxy: Proxy | undefined;
   for await (const d of decodeOrdered(ctx, lights, () => (acc ? lookahead(ctx, acc.w, acc.h, acc.c, clean ? 3 : 2) : 1), args)) {
@@ -166,8 +167,9 @@ export async function stackDeepSky(ctx: JobCtx, input: DeepSkyInput): Promise<St
   const refIdx = Math.max(0, lights.findIndex((l) => l.id === input.referenceId)); lights = [lights[refIdx], ...lights.filter((_, i) => i !== refIdx)];
   const sigma = st.method === 'sigma';
   ctx.stage(sigma ? 'Aligning frames and measuring noise' : 'Aligning and stacking', lights.length);
+  const free: Float32Array[] = [];
   const args = (fr: FrameRef, withStars = true): DecodeArgs => ({ path: fr.path, demosaic: common.demosaic, dark: dark?.data, flat: flat?.data, calibW: (dark ?? flat)?.w, calibH: (dark ?? flat)?.h,
-    stars: withStars ? { sigma: st.detectSigma, max: st.maxStars } : undefined, stats: withStars });
+    stars: withStars ? { sigma: st.detectSigma, max: st.maxStars } : undefined, stats: withStars, reuse: free.pop() });
   let w = 0, h = 0, c = 3; let sum!: Float32Array, sumsq!: Float32Array, mx!: Float32Array, mn!: Float32Array, cnt!: Float32Array;
   let refStars: Star[] = [], refMedian: number[] = []; let used = 0, integration = 0, refNoise = 0, refFwhm = 0; const dropped: { name: string; reason: string }[] = []; const lumNoise: number[] = [];
   const reg: { fr: FrameRef; m: Mat; gain: number[]; offset: number[]; weight: number }[] = []; const noise: number[][] = [];
@@ -194,7 +196,7 @@ export async function stackDeepSky(ctx: JobCtx, input: DeepSkyInput): Promise<St
     const fw = stars.map((x) => x.fwhm).sort((p, q) => p - q); const fwhm = fw.length ? fw[fw.length >> 1] : 0; const ns = d.res.noise ?? 0; if (isRef) { refNoise = ns; refFwhm = fwhm; }
     const weight = st.weighting && refNoise > 0 && ns > 0 ? Math.max(0.2, Math.min(2.5, (refNoise / ns) ** 2 * (refFwhm > 0 && fwhm > 0 ? refFwhm / fwhm : 1))) : 1;
     await ctx.pool.bands('warpAccum', { mode: 'stats', src: img.data, sw: img.w, sh: img.h, c, w, h, m, interp: st.interpolation, gain, offset, sum, sumsq, mx, mn, cnt, weight: st.method === 'average' ? weight : 1 }, h);
-    reg.push({ fr, m, gain, offset, weight }); if (d.res.sigma) noise.push(d.res.sigma); if (ns) lumNoise.push(ns); integration += d.res.meta.exposure ?? 0; used++; ctx.count({ accepted: 1 }); ctx.tick(); ctx.preview({ w, h, c, data: sum }, cnt);
+    free.push(img.data); reg.push({ fr, m, gain, offset, weight }); if (d.res.sigma) noise.push(d.res.sigma); if (ns) lumNoise.push(ns); integration += d.res.meta.exposure ?? 0; used++; ctx.count({ accepted: 1 }); ctx.tick(); ctx.preview({ w, h, c, data: sum }, cnt);
   }
   if (used < 2) throw new Error('Deep-sky stacking needs at least two frames that can be aligned');
   let trails = 0;
@@ -219,6 +221,7 @@ export async function stackDeepSky(ctx: JobCtx, input: DeepSkyInput): Promise<St
       // Lines in the per-frame rejection map are satellite or airplane trails that this frame contributed.
       const bin = new Uint8Array(rw * rh), val = new Float32Array(rw * rh); for (let i = 0; i < bin.length; i++) { val[i] = rej[i]; bin[i] = rej[i] >= need ? 1 : 0; }
       const lines = findLines(bin, val, rw, rh, 0.05 * Math.max(rw, rh), 1);
+      free.push(d.res.img.data);
       if (lines.length) { const dets = toDetections(r.fr.id, lines, rf, new Set()); trails += dets.length; ctx.frame(r.fr.id, { detections: dets }); ctx.count({ airplanes: dets.filter((x) => x.kind === 'airplane').length, satellites: dets.filter((x) => x.kind === 'satellite').length }); }
       ctx.tick(); ctx.preview({ w, h, c, data: sum2 }, undefined);
     }

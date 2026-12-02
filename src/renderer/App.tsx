@@ -2,7 +2,7 @@
 import { AnimatePresence, LayoutGroup, motion, MotionConfig } from 'motion/react';
 import { useEffect, useState } from 'react';
 import { sf } from './api';
-import { ExportDialog, ReportDialog, SettingsDialog, ShortcutsDialog } from './Dialogs';
+import { ExportDialog, ReportDialog, SettingsDialog, ShortcutsDialog, PresetDialog } from './Dialogs';
 import { Editor, TopBar } from './Editor';
 import { GlassCard, GlassContextMenu, GlassTooltipLayer, LiquidGlassButton, SPRING } from './glass';
 import { Home } from './Home';
@@ -59,7 +59,7 @@ export function App() {
         <div className={`app ${navigator.userAgent.includes('Windows') ? 'win32' : ''}`} onDragOver={(e) => e.preventDefault()} onDrop={(e) => e.preventDefault()}>
           <LayoutGroup><AnimatePresence mode="popLayout" initial={false}>{editor ? <Editor key="editor" /> : <Home key="home" />}</AnimatePresence></LayoutGroup>
           <TopBar />
-          <SettingsDialog /><ExportDialog /><ShortcutsDialog /><ReportDialog />
+          <SettingsDialog /><ExportDialog /><ShortcutsDialog /><ReportDialog /><PresetDialog />
           <AnimatePresence>{s.busy && <motion.div className="busy-dock" key="busy" initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={SPRING.hover}><GlassCard raised className="busy"><span className="spin" />{s.busy}</GlassCard></motion.div>}</AnimatePresence>
           <div className="toasts" role="status" aria-live="polite"><AnimatePresence>{s.toasts.map((t) => (
             <motion.div key={t.id} layout className={`toast glass raised ${t.kind}`} initial={{ opacity: 0, y: 16, scale: 0.96 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, scale: 0.96 }} transition={SPRING.panel}>

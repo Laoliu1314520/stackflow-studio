@@ -58,9 +58,16 @@ describe('file formats', () => {
   it('half-float conversion is accurate', () => { for (const v of [0, 1e-4, 0.001, 0.25, 0.5, 1, 3.5]) { const hbits = toHalf(v); const e = (hbits >> 10) & 31, m = hbits & 1023; const back = e === 0 ? (m / 1024) * 2 ** -14 : (1 + m / 1024) * 2 ** (e - 15); expect(Math.abs(back - v)).toBeLessThanOrEqual(Math.max(1e-7, v * 1e-3)); } });
 
   const nef = '/home/claude/samples/iss030e122639.NEF';
+const arw = '/home/claude/samples/example-sony.ARW';
   it.skipIf(!existsSync(nef))('decodes a real Nikon NEF to linear RGB and reads its metadata and preview', async () => {
     const r = await decodeImage(nef, { demosaic: 'fast' }); expect(r.meta.camera).toContain('Nikon'); expect(r.img.w).toBe(4284); expect(r.img.h).toBe(2844); expect(r.meta.iso).toBe(3200);
     let mx = 0, sum = 0; for (let i = 0; i < r.img.data.length; i += 101) { mx = Math.max(mx, r.img.data[i]); sum += r.img.data[i]; } expect(mx).toBeGreaterThan(0.5); expect(sum).toBeGreaterThan(0);
     const pv = await decodePreview(nef, 1200); expect(Math.max(pv.img.w, pv.img.h)).toBeLessThanOrEqual(1200); expect(pv.meta.width).toBe(4284);
   }, 60000);
+  it.skipIf(!existsSync(arw))('decodes a real Sony ARW to linear RGB with plausible values and metadata', async () => {
+    const r = await decodeImage(arw, { demosaic: 'fast' }); expect(r.meta.camera ?? '').toMatch(/sony/i); expect(r.img.c).toBe(3); expect(r.img.w * r.img.h).toBeGreaterThan(10e6); expect(r.meta.width).toBe(r.img.w);
+    let mx = 0, sum = 0, n = 0, bad = 0; for (let i = 0; i < r.img.data.length; i += 101) { const v = r.img.data[i]; if (!Number.isFinite(v) || v < 0) bad++; mx = Math.max(mx, v); sum += v; n++; }
+    expect(bad).toBe(0); expect(mx).toBeGreaterThan(0.2); expect(sum / n).toBeGreaterThan(0.001); expect(sum / n).toBeLessThan(0.9);
+    const pv = await decodePreview(arw, 1200); expect(Math.max(pv.img.w, pv.img.h)).toBeLessThanOrEqual(1200);
+  }, 120000);
 });

@@ -61,9 +61,20 @@ async function run(name: string, mode: Mode, files: string[], w: number, h: numb
 }
 
 const rows: any[] = []; const W = 6000, H = 4000;
+// SF_BENCH_SET=classic: the processing options of 0.1.0 (none of the steps added since) on the current engine. Separates what the engine
+// changes cost or saved from what the new default steps cost, and the result values can be compared with the 0.1.0 baseline directly.
+const classic = process.env.SF_BENCH_SET === 'classic'; const old = (s: StackSettings) => { s.trails.cleanBackground = false; s.trails.equalize = false; s.deepsky.weighting = false; s.macro.haloClamp = false; };
+if (process.env.SF_BENCH_SET === '500') { // long-sequence memory stability: the 100 files, five times over
+  const t5 = await trailsSet(100, W, H); rows.push(await run('trails-500 (the 100 files, five times over)', 'trails', [...t5, ...t5, ...t5, ...t5, ...t5], W, H));
+} else if (classic) {
+  const t = await trailsSet(100, W, H); rows.push(await run('trails-10', 'trails', t.slice(0, 10), W, H, old)); rows.push(await run('trails-100', 'trails', t, W, H, old));
+  const d = await deepSet(30, 4000, 3000); rows.push(await run('deepsky-10-trimmed', 'deepsky', d.slice(0, 10), 4000, 3000, old)); rows.push(await run('deepsky-10-kappa-sigma', 'deepsky', d.slice(0, 10), 4000, 3000, (s) => { old(s); s.deepsky.method = 'sigma'; }));
+  const m = await macroSet(10, 4000, 3000); rows.push(await run('macro-10-pyramid', 'macro', m, 4000, 3000, old)); rows.push(await run('macro-10-weighted', 'macro', m, 4000, 3000, (s) => { old(s); s.macro.method = 'weighted'; }));
+} else {
 const t = await trailsSet(100, W, H); for (const n of [10, 50, 100]) rows.push(await run(`trails-${n}`, 'trails', t.slice(0, n), W, H));
 rows.push(await run('trails-300 (the 100 files, three times over)', 'trails', [...t, ...t, ...t], W, H));
 const d = await deepSet(30, 4000, 3000); rows.push(await run('deepsky-10-trimmed', 'deepsky', d.slice(0, 10), 4000, 3000)); rows.push(await run('deepsky-30-trimmed', 'deepsky', d, 4000, 3000)); rows.push(await run('deepsky-10-kappa-sigma', 'deepsky', d.slice(0, 10), 4000, 3000, (s) => { s.deepsky.method = 'sigma'; }));
 const m = await macroSet(10, 4000, 3000); rows.push(await run('macro-10-pyramid', 'macro', m, 4000, 3000)); rows.push(await run('macro-10-weighted', 'macro', m, 4000, 3000, (s) => { s.macro.method = 'weighted'; }));
+}
 mkdirSync('docs/bench', { recursive: true });
 writeFileSync(`docs/bench/${label}.json`, JSON.stringify({ label, date: new Date().toISOString(), machine: { cpu: os.cpus()[0].model, logicalCores: os.cpus().length, workerThreads: threads, ramGb: +(os.totalmem() / 2 ** 30).toFixed(1), gpu: 'none (no GPU in this environment)', os: `${os.type()} ${os.release()}` }, rows }, null, 1));

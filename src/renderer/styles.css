@@ -131,6 +131,9 @@ h1, h2, h3 { font-weight: 550; letter-spacing: -.015em; }
 .topbar .spacer { flex: 1; align-self: stretch; }
 .proj-name { height: 30px; padding: 0 10px; border-radius: 9px; border: 0; background: transparent; font-weight: 550; font-size: 14px; min-width: 60px; max-width: 320px; field-sizing: content; user-select: text; cursor: text; }
 .proj-name:hover, .proj-name:focus { background: var(--field); outline: none; }
+.text-input { width: 100%; height: 36px; padding: 0 12px; border-radius: var(--r-s); border: 0; background: var(--field); font: inherit; font-size: 14px; color: var(--ink); user-select: text; cursor: text; transition: background var(--t-hover), box-shadow var(--t-hover); }
+.text-input:hover { background: var(--field-hover); } .text-input:focus { outline: none; box-shadow: 0 0 0 2px var(--accent); } .text-input::placeholder { color: var(--ink3); }
+.preset-row { display: grid; gap: 8px; margin: 12px 0 2px; justify-items: start; } .preset-row .hint { line-height: 1.45; } .preset-row strong { color: var(--ink); font-weight: 600; }
 
 /* ---- Home -------------------------------------------------------------------------------------- */
 .home { position: absolute; inset: 0; padding: 92px clamp(28px, 5vw, 84px) 40px; overflow: auto; }

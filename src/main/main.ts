@@ -1,6 +1,6 @@
 // Electron main process: window, native dialogs, settings, and the engine utility process.
-import { app, BrowserWindow, dialog, ipcMain, MessageChannelMain, nativeTheme, net, protocol, shell, utilityProcess, type UtilityProcess } from 'electron';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, renameSync } from 'node:fs';
+import { app, BrowserWindow, dialog, ipcMain, MessageChannelMain, nativeTheme, net, Notification, protocol, shell, utilityProcess, type UtilityProcess } from 'electron';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, renameSync } from 'node:fs';
 import { basename, extname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { IMAGE_EXT, type Settings } from '../shared/types';
@@ -44,7 +44,7 @@ function createWindow(): void {
   const dark = nativeTheme.shouldUseDarkColors;
   win = new BrowserWindow({ width: 1480, height: 940, minWidth: 1080, minHeight: 680, show: false, backgroundColor: dark ? '#15171B' : '#F5F6F8', title: 'StackFlow Studio',
     icon: join(__dirname, '..', '..', 'build', 'icon.png'), titleBarStyle: 'hidden', titleBarOverlay: process.platform === 'win32' ? { color: '#00000000', symbolColor: dark ? '#ECEEF2' : '#16181D', height: 44 } : false,
-    webPreferences: { preload: join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false, additionalArguments: process.env.SF_FORCE_GLASS ? ['--sf-force-glass'] : [] } });
+    webPreferences: { preload: join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false, additionalArguments: [...(process.env.SF_FORCE_GLASS ? ['--sf-force-glass'] : []), ...(process.env.SF_AUTOSAVE_MS ? [`--sf-autosave=${Number(process.env.SF_AUTOSAVE_MS)}`] : [])] } });
   win.setMenuBarVisibility(false);
   win.once('ready-to-show', () => win?.show());
   win.webContents.on('did-start-loading', () => { uiWantsEngine = false; });
@@ -53,7 +53,7 @@ function createWindow(): void {
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith(process.env.SF_DEV_URL ?? 'file://')) e.preventDefault(); });
   // Unsaved work: let the interface offer to save before the window goes away.
   win.on('close', (e) => { if (dirty && !closing) { e.preventDefault(); win?.webContents.send('app:requestClose'); } });
-  win.on('closed', () => { win = null; });
+  win.on('closed', () => { win = null; if (guideWin && !guideWin.isDestroyed()) guideWin.close(); });
   if (isDev) void win.loadURL(process.env.SF_DEV_URL!); else void win.loadFile(join(__dirname, '..', 'renderer', 'index.html'));
 }
 
@@ -78,8 +78,8 @@ ipcMain.handle('engine:connect', () => { uiWantsEngine = true; connectEngine(); 
 ipcMain.handle('engine:restart', () => { const old = engine; engine = null; engineReady = false; old?.kill(); startEngine(); return true; });
 ipcMain.handle('dialog:openImages', async (_e, title: string) => { if (process.env.SF_TEST_OPEN) return JSON.parse(readFileSync(process.env.SF_TEST_OPEN, 'utf8')); const r = await dialog.showOpenDialog(win!, { title, defaultPath: settings.lastDir, properties: ['openFile', 'multiSelections'], filters }); if (r.canceled) return [];
   settings.lastDir = join(r.filePaths[0], '..'); saveSettings(); return expandPaths(r.filePaths); });
-ipcMain.handle('dialog:openFolder', async () => { const r = await dialog.showOpenDialog(win!, { title: 'Import a folder of photographs', defaultPath: settings.lastDir, properties: ['openDirectory'] }); if (r.canceled) return []; settings.lastDir = r.filePaths[0]; saveSettings(); return expandPaths(r.filePaths); });
-ipcMain.handle('dialog:openProject', async () => { const r = await dialog.showOpenDialog(win!, { title: 'Open project', defaultPath: settings.lastDir, properties: ['openFile'], filters: [{ name: 'StackFlow Studio project', extensions: ['sfproj'] }] }); return r.canceled ? null : r.filePaths[0]; });
+ipcMain.handle('dialog:openFolder', async () => { if (process.env.SF_TEST_OPEN) return JSON.parse(readFileSync(process.env.SF_TEST_OPEN, 'utf8')); const r = await dialog.showOpenDialog(win!, { title: 'Import a folder of photographs', defaultPath: settings.lastDir, properties: ['openDirectory'] }); if (r.canceled) return []; settings.lastDir = r.filePaths[0]; saveSettings(); return expandPaths(r.filePaths); });
+ipcMain.handle('dialog:openProject', async () => { if (process.env.SF_TEST_OPEN) return (JSON.parse(readFileSync(process.env.SF_TEST_OPEN, 'utf8')) as string[]).find((x) => x.endsWith('.sfproj')) ?? null; const r = await dialog.showOpenDialog(win!, { title: 'Open project', defaultPath: settings.lastDir, properties: ['openFile'], filters: [{ name: 'StackFlow Studio project', extensions: ['sfproj'] }] }); return r.canceled ? null : r.filePaths[0]; });
 ipcMain.handle('dialog:save', async (_e, o: { title: string; defaultName: string; ext: string; label: string }) => { if (process.env.SF_TEST_SAVE) return join(process.env.SF_TEST_SAVE, o.defaultName);
   const r = await dialog.showSaveDialog(win!, { title: o.title, defaultPath: join(settings.lastDir ?? app.getPath('pictures'), o.defaultName), filters: [{ name: o.label, extensions: [o.ext] }] }); return r.canceled || !r.filePath ? null : r.filePath; });
 ipcMain.handle('paths:expand', (_e, paths: string[]) => expandPaths(paths));
@@ -105,4 +105,22 @@ const dirSize = (d: string): { bytes: number; files: number } => { let bytes = 0
 ipcMain.handle('cache:info', () => ({ ...dirSize(cacheDir()), path: cacheDir() }));
 // Thumbnails are recreated on demand; previews of saved projects (shown on Home) are kept.
 ipcMain.handle('cache:clear', () => { rmSync(join(cacheDir(), 'thumbs'), { recursive: true, force: true }); return dirSize(cacheDir()); });
+// A finished stack: flash the taskbar button and show a system notification, but only when the window is not the one in use.
+ipcMain.handle('app:notify', (_e, title: string, body: string) => {
+  if (process.env.SF_TEST_NOTIFY) { appendFileSync(process.env.SF_TEST_NOTIFY, JSON.stringify({ title, body }) + '\n'); return true; }
+  if (!win || win.isDestroyed() || win.isFocused()) return false;
+  win.flashFrame(true); win.once('focus', () => { if (win && !win.isDestroyed()) win.flashFrame(false); });
+  try { if (Notification.isSupported()) { const n = new Notification({ title, body }); n.on('click', () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } }); n.show(); } } catch { /* the taskbar flash is enough */ }
+  return true;
+});
+// The user guide ships with the application and opens in its own window. It is a static page: no scripts, no network.
+let guideWin: BrowserWindow | null = null;
+ipcMain.handle('app:guide', async () => {
+  if (guideWin && !guideWin.isDestroyed()) { guideWin.focus(); return true; }
+  const file = join(__dirname, '..', 'guide.html'); if (!existsSync(file)) return false;
+  guideWin = new BrowserWindow({ width: 1100, height: 860, minWidth: 520, minHeight: 400, title: 'StackFlow Studio — User guide', autoHideMenuBar: true, backgroundColor: nativeTheme.shouldUseDarkColors ? '#15171B' : '#F5F6F8', webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false } });
+  guideWin.setMenuBarVisibility(false); guideWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' })); guideWin.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) e.preventDefault(); });
+  guideWin.on('closed', () => { guideWin = null; }); await guideWin.loadFile(file); return true;
+});
+ipcMain.handle('app:versions', () => ({ app: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node, os: `${process.platform} ${process.getSystemVersion?.() ?? ''}`.trim(), arch: process.arch }));
 ipcMain.handle('file:writeText', (_e, path: string, text: string) => { writeFileSync(path, text, 'utf8'); return true; });

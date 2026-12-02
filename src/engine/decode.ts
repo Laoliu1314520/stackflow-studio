@@ -43,7 +43,10 @@ function rawMeta(m: any, w: number, h: number, ext: string): FrameMeta {
     time: m.timestamp ? Number(m.timestamp) * 1000 : undefined };
 }
 
-async function decodeRaw(path: string, half: boolean, quality: 'fast' | 'quality'): Promise<{ img: Img; meta: FrameMeta }> {
+/** A frame buffer of the right size handed back by the pipeline is filled again instead of allocating a new one. */
+const take = (w: number, h: number, target?: Float32Array): Img => (target && target.length === w * h * 3 ? { w, h, c: 3, data: target } : allocImg(w, h, 3));
+
+async function decodeRaw(path: string, half: boolean, quality: 'fast' | 'quality', target?: Float32Array): Promise<{ img: Img; meta: FrameMeta }> {
   const file = new Uint8Array(await readFile(path));
   // A fresh WebAssembly instance per full decode returns its (large) heap to the system afterwards.
   const lr = await libraw(!half);
@@ -51,7 +54,7 @@ async function decodeRaw(path: string, half: boolean, quality: 'fast' | 'quality
   const m = lr.metadata(false); let out: any;
   try { out = lr.imageData(); } catch (e: any) { throw new Error(`RAW data could not be decoded — this compression format may not be supported (${e?.message ?? e})`); }
   if (!out?.data || out.colors !== 3) throw new Error('RAW decoder returned no RGB image');
-  const img = allocImg(out.width, out.height, 3); const src: Uint16Array | Uint8Array = out.data; const d = img.data; const inv = out.bits === 16 ? 1 / 65535 : 1 / 255;
+  const img = take(out.width, out.height, target); const src: Uint16Array | Uint8Array = out.data; const d = img.data; const inv = out.bits === 16 ? 1 / 65535 : 1 / 255;
   for (let i = 0, n = d.length; i < n; i++) d[i] = src[i] * inv;
   if (!half) librawInstance = null;
   return { img, meta: rawMeta(m, out.width, out.height, extOf(path)) };
@@ -74,7 +77,7 @@ async function bitmapMeta(path: string): Promise<{ meta: FrameMeta }> {
   return { meta: { width, height, format: (md.format ?? extOf(path)).toUpperCase(), bitDepth: depth, ...exifMeta(md.exif) } };
 }
 
-async function decodeBitmap(path: string, maxSize = 0): Promise<{ img: Img; meta: FrameMeta }> {
+async function decodeBitmap(path: string, maxSize = 0, target?: Float32Array): Promise<{ img: Img; meta: FrameMeta }> {
   const { meta } = await bitmapMeta(path); const full = maxSize === 0; const isFloat = meta.bitDepth === 32 && full; const deep = meta.bitDepth === 16 && full;
   // High-bit-depth data is read without libvips' ICC conversion: that path does not preserve 16-bit values.
   // Such files are interpreted as sRGB (integer) or linear sRGB (float).
@@ -83,7 +86,7 @@ async function decodeBitmap(path: string, maxSize = 0): Promise<{ img: Img; meta
   s = s.removeAlpha();
   const pipe = isFloat ? s.pipelineColourspace('scrgb').toColourspace('scrgb').raw({ depth: 'float' }) : deep ? s.toColourspace('rgb16').raw({ depth: 'ushort' }) : s.toColourspace('srgb').raw({ depth: 'uchar' });
   const { data, info } = await pipe.toBuffer({ resolveWithObject: true });
-  const ch = info.channels; const img = allocImg(info.width, info.height, 3); const d = img.data; const n = info.width * info.height;
+  const ch = info.channels; const img = take(info.width, info.height, target); const d = img.data; const n = info.width * info.height;
   if (isFloat) { const src = new Float32Array(data.buffer, data.byteOffset, data.length / 4); for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) d[i * 3 + k] = src[i * ch + Math.min(k, ch - 1)]; }
   else if (deep) { const src = new Uint16Array(data.buffer, data.byteOffset, data.length / 2); const lut = srgb16Lut(); for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) d[i * 3 + k] = lut[src[i * ch + Math.min(k, ch - 1)]]; }
   else { const lut = srgb8Lut(); for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) d[i * 3 + k] = lut[data[i * ch + Math.min(k, ch - 1)]]; }
@@ -91,13 +94,13 @@ async function decodeBitmap(path: string, maxSize = 0): Promise<{ img: Img; meta
 }
 
 /** Full-resolution linear decode. */
-export async function decodeImage(path: string, opts: { demosaic?: 'fast' | 'quality'; half?: boolean } = {}): Promise<{ img: Img; meta: FrameMeta }> {
+export async function decodeImage(path: string, opts: { demosaic?: 'fast' | 'quality'; half?: boolean; target?: Float32Array } = {}): Promise<{ img: Img; meta: FrameMeta }> {
   const kind = kindOf(path);
-  if (kind === 'raw') return decodeRaw(path, !!opts.half, opts.demosaic ?? 'quality');
+  if (kind === 'raw') return decodeRaw(path, !!opts.half, opts.demosaic ?? 'quality', opts.target);
   if (kind === 'fits') { const { img, header } = await readFits(path);
     return { img, meta: { width: img.w, height: img.h, format: 'FITS', bitDepth: Math.abs(Number(header.BITPIX)), camera: header.INSTRUME ? String(header.INSTRUME) : undefined,
       exposure: Number(header.EXPTIME ?? header.EXPOSURE) || undefined, iso: Number(header.ISOSPEED) || undefined, time: header['DATE-OBS'] ? Date.parse(String(header['DATE-OBS'])) || undefined : undefined } }; }
-  if (kind === 'bitmap') return decodeBitmap(path);
+  if (kind === 'bitmap') return decodeBitmap(path, 0, opts.target);
   throw new Error(`Unsupported file type ".${extOf(path)}"`);
 }
 

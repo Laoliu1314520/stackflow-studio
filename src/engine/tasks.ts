@@ -55,12 +55,14 @@ export interface DecodeArgs {
   alignProxy?: number;
   stars?: { sigma: number; max: number };
   stats?: boolean;
+  /** A frame buffer the pipeline no longer needs; reused when the size matches. */
+  reuse?: Float32Array;
 }
 export interface Proxy { data: Float32Array; w: number; h: number; f: number }
 export interface DecodeResult { img: Img; meta: FrameMeta; streakProxy?: Proxy; alignProxy?: Proxy; field?: StarField; median?: number[]; sigma?: number[]; lumMedian?: number; lumSigma?: number; /** pixel noise of the luminance, free of gradients and stars */ noise?: number }
 
 async function decode(a: DecodeArgs): Promise<TaskResult<DecodeResult>> {
-  const { img, meta } = await decodeImage(a.path, { demosaic: a.demosaic });
+  const { img, meta } = await decodeImage(a.path, { demosaic: a.demosaic, target: a.reuse });
   if (a.dark || a.flat) {
     if (a.calibW !== img.w || a.calibH !== img.h) throw new Error(`Calibration frames are ${a.calibW}×${a.calibH} but this frame is ${img.w}×${img.h}`);
     kernels.calib({ img: img.data, dark: a.dark, flat: a.flat, w: img.w, c: img.c }, 0, img.h);

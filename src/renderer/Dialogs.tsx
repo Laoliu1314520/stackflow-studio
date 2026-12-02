@@ -36,8 +36,14 @@ export function SettingsDialog() {
       </div>
       <div className="section-title">Disk cache</div>
       <div className="row"><div><div className="name num">{cache ? `${(cache.bytes / 2 ** 20).toFixed(1)} MB in ${cache.files} files` : 'Measuring'}</div><div className="hint">Thumbnails and measurements of imported frames. They are recreated when needed; your photographs and projects are not touched.</div></div><LiquidGlassButton size="sm" disabled={!cache || running} onClick={async () => { const r = await sf.cacheClear(); setCache({ ...cache!, ...r }); s.toast('success', 'Thumbnail cache cleared.'); }}>Clear</LiquidGlassButton></div>
-      <div className="section-title">Keyboard</div>
-      <LiquidGlassButton size="sm" onClick={() => s.set({ modal: 'shortcuts' })}>Show keyboard shortcuts</LiquidGlassButton>
+      <div className="section-title">When a stack finishes</div>
+      <GlassToggle label="Notify me" hint="If StackFlow Studio is in the background, its taskbar button flashes and a system notification appears. Nothing else happens: the computer is never shut down or put to sleep." checked={st.notifyDone !== false} onChange={(notifyDone) => s.setSettings({ notifyDone })} />
+      <div className="section-title">Help</div>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <LiquidGlassButton size="sm" data-testid="open-guide" onClick={async () => { if (!(await sf.openGuide())) s.toast('error', 'The user guide is missing from this installation.'); }}>User guide</LiquidGlassButton>
+        <LiquidGlassButton size="sm" onClick={() => s.set({ modal: 'shortcuts' })}>Show keyboard shortcuts</LiquidGlassButton>
+        <LiquidGlassButton size="sm" onClick={s.saveDiagnostics} data-testid="save-diagnostics" tip="Version, hardware, settings and a colour check. No file names or photographs.">Save diagnostics report…</LiquidGlassButton>
+      </div>
     </GlassModal>
   );
 }
@@ -67,6 +73,22 @@ export function ExportDialog() {
 }
 
 /** Processing report: what was stacked, how, what was left out and why. Can be saved as a Markdown file. */
+export function PresetDialog() {
+  const s = useApp(); const p = s.project; const open = s.modal === 'preset'; const [name, setName] = useState(''); useEffect(() => { if (open) setName(''); }, [open]);
+  const mine = (s.settings.presets ?? []).filter((x) => x.mode === p?.mode); const clash = mine.some((x) => x.name.toLowerCase() === name.trim().toLowerCase());
+  return (
+    <GlassModal open={open} title="Save settings as a preset" onClose={() => s.set({ modal: null })} width={480}
+      footer={<><LiquidGlassButton onClick={() => s.set({ modal: null })}>Cancel</LiquidGlassButton><LiquidGlassButton variant="primary" disabled={!name.trim()} onClick={() => s.savePreset(name)} data-testid="preset-save">{clash ? 'Replace preset' : 'Save preset'}</LiquidGlassButton></>}>
+      <p className="hint" style={{ marginTop: 0 }}>Saves the current {p ? MODES[p.mode].title : ''} stacking settings under a name. Presets are kept with the application settings and are offered in every {p ? MODES[p.mode].title : ''} project.</p>
+      <input className="text-input nodrag" data-testid="preset-name" aria-label="Preset name" placeholder="Preset name" value={name} maxLength={60} autoFocus spellCheck={false} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter' && name.trim()) void s.savePreset(name); if (e.key === 'Escape') s.set({ modal: null }); }} />
+      {mine.length > 0 && (<>
+        <div className="section-title">Your presets</div>
+        {mine.map((x) => <div className="row" key={x.id}><div className="name">{x.name}</div><LiquidGlassButton size="sm" onClick={() => s.deletePreset(x.id)} aria-label={`Delete preset ${x.name}`}>Delete</LiquidGlassButton></div>)}
+      </>)}
+    </GlassModal>
+  );
+}
+
 export function ReportDialog() {
   const s = useApp(); const p = s.project; const open = s.modal === 'report'; const r = p?.result;
   if (!p || !r) return <GlassModal open={open} title="Processing report" onClose={() => s.set({ modal: null })}><p className="hint">There is no stack to report on yet.</p></GlassModal>;

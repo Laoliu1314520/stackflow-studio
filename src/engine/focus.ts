@@ -70,7 +70,8 @@ export interface MacroInput { lights: FrameRef[]; settings: MacroSettings; commo
 export async function stackMacro(ctx: JobCtx, input: MacroInput): Promise<StackOutput> {
   const { lights, settings: st, common } = input; const { pool } = ctx;
   ctx.stage(st.align ? 'Aligning and fusing frames' : 'Fusing frames', lights.length);
-  const args = (fr: FrameRef): DecodeArgs => ({ path: fr.path, demosaic: common.demosaic, alignProxy: 1100, stats: true });
+  const free: Float32Array[] = [];
+  const args = (fr: FrameRef): DecodeArgs => ({ path: fr.path, demosaic: common.demosaic, alignProxy: 1100, stats: true, reuse: free.pop() });
   let w = 0, h = 0, c = 3, used = 0, failedAlign = 0; let prevProxy: Proxy | undefined, chain: Mat = IDENTITY, refMean = 0, focusScale = 0;
   let aligned!: Float32Array; const K5 = new Float32Array([1 / 16, 4 / 16, 6 / 16, 4 / 16, 1 / 16]);
   // pyramid buffers
@@ -102,7 +103,7 @@ export async function stackMacro(ctx: JobCtx, input: MacroInput): Promise<StackO
     }
     prevProxy = proxy;
     const gain = st.matchExposure && refMean > 1e-4 && d.res.lumMedian ? Math.min(1.5, Math.max(0.67, refMean / d.res.lumMedian)) : 1;
-    await pool.bands('warp', { src: img.data, sw: w, sh: h, c, w, h, m: chain, interp: 'bicubic', dst: aligned, gain }, h);
+    await pool.bands('warp', { src: img.data, sw: w, sh: h, c, w, h, m: chain, interp: 'bicubic', dst: aligned, gain }, h); free.push(img.data);
     // Track the area every frame covers so the result can be cropped to it.
     for (const [px, py] of [[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]] as const) { const inv = invertMat(chain); const [rx, ry] = applyMat(inv, px, py);
       if (px === 0) x0 = Math.max(x0, rx); else x1 = Math.min(x1, rx); if (py === 0) y0 = Math.max(y0, ry); else y1 = Math.min(y1, ry); }

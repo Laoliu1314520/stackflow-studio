@@ -2,7 +2,7 @@
 import type { Adjustments, BackgroundSettings, ExportOptions, Frame, JobProgress, Mode, Project, Rect, ResultInfo, RetouchStroke, Settings, StackSettings, SysInfo, SysStats, ViewInfo } from '../shared/types';
 
 export interface SfApi {
-  forceGlass: boolean;
+  forceGlass: boolean; autosaveMs: number;
   connectEngine(): Promise<boolean>; restartEngine(): Promise<boolean>;
   openImages(title: string): Promise<string[]>; openFolder(): Promise<string[]>; openProject(): Promise<string | null>;
   save(o: { title: string; defaultName: string; ext: string; label: string }): Promise<string | null>;
@@ -11,7 +11,7 @@ export interface SfApi {
   setChrome(dark: boolean): Promise<void>; showInFolder(p: string): Promise<void>; info(): Promise<{ version: string; platform: string; cacheDir: string }>;
   ask(o: { message: string; detail?: string; buttons: string[]; cancelId: number }): Promise<number>; setDirty(d: boolean): Promise<void>; closeNow(): Promise<void>; onRequestClose(cb: () => void): void;
   autosaveWrite(id: string, json: string): Promise<boolean>; autosaveList(): Promise<AutosaveEntry[]>; autosaveRead(id: string): Promise<{ project: Project; path: string | null; savedAt: number } | null>; autosaveClear(id: string): Promise<void>;
-  cacheInfo(): Promise<{ bytes: number; files: number; path: string }>; cacheClear(): Promise<{ bytes: number; files: number }>; writeText(path: string, text: string): Promise<boolean>;
+  cacheInfo(): Promise<{ bytes: number; files: number; path: string }>; cacheClear(): Promise<{ bytes: number; files: number }>; writeText(path: string, text: string): Promise<boolean>; notify(title: string, body: string): Promise<boolean>; openGuide(): Promise<boolean>; versions(): Promise<{ app: string; electron: string; chrome: string; node: string; os: string; arch: string }>;
   onEngineDown(cb: () => void): void; onOpenProject(cb: (p: string) => void): void;
 }
 export interface AutosaveEntry { id: string; name: string; mode: Mode; frames: number; path: string | null; savedAt: number }

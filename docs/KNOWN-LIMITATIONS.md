@@ -1,0 +1,67 @@
+# StackFlow Studio 1.1 — Known limitations
+
+This document says plainly what version 1.1 does not do, what has not been verified, and how each item of the Phase 2 plan ended up. Nothing listed here as missing is shown as a working control in the application.
+
+## The four that matter most
+
+1. **Stacking runs on the processor, not the graphics card.** There is no GPU or CUDA stacking path. The graphics card draws the viewer and the interface. Settings and the diagnostics report say so. GPU load and video-memory readings appear in the processing panel only when `nvidia-smi` is present; that code path has never run on a machine with an NVIDIA card.
+2. **The application has never been started on Windows.** The installer and the executable were built on Linux and inspected (valid 64-bit Windows GUI executable, version information, icons, installer script compiles). The same application folder, with the Linux runtime swapped in, passes the end-to-end tests. Installation, first launch, shortcuts, the `.sfproj` file association, uninstallation and the finish notification on Windows are untested.
+3. **Speed and smoothness on the target laptop are unknown.** All timings come from a 2-core cloud machine without a GPU. On it the interface thread stays free while stacking (timer lag: median 0 ms, 95th percentile under 3 ms), but frames are drawn by a software renderer at about 4 (glass panels) to 12 (solid panels) per second during stacking. Whether the interface holds 60 frames per second on an RTX 5090 laptop while stacking has not been measured.
+4. **The installer is not code-signed.** Windows SmartScreen will warn on first run.
+
+## Photographs and formats
+
+- RAW: whatever LibRaw decodes. Nikon High Efficiency (HE / HE*) NEF compression is not supported by LibRaw; lossless-compressed and uncompressed NEF are. Tested with one Nikon D3S NEF and one Sony ARW. **No Nikon Z8 file and no ZWO ASI2600MC FITS file was available**, so neither has been tested.
+- RAW decoding uses LibRaw compiled to WebAssembly, which is slower than a native build. Decoding is the largest part of every stack of RAW files.
+- Calibration frames (dark, flat, bias) are applied after demosaicing, in linear RGB, not on the sensor mosaic. Colour FITS (Bayer) frames are demosaiced bilinearly.
+- 16-bit and floating-point TIFF/PNG inputs are read as sRGB / linear sRGB; embedded wide-gamut profiles are not converted. Exports are sRGB (or linear, for the 32-bit formats). There is no colour-profile choice.
+- Largest classic TIFF is 4 GB. Frames of different pixel dimensions cannot be mixed in one stack.
+
+## Stacking
+
+- **Star Trails.** No separate sky and foreground processing (the clean-background blend decides per pixel between "static" and "moving" instead). No progressive animation or timelapse export. No automatic crop. A masked trail is removed from that exposure only; the gap it leaves in the star trails is closed by the *Gap fill* blend, not by reconstructing the missing segment. Masked areas are drawn on the source frame, not marked in the result.
+- **Trail detection** is a set of geometric rules, not a trained model. Airplane versus satellite is decided by blinking or parallel lights. Meteors are detected as trails (switch the detection to *Kept* to preserve one). Two trails that cross in one exposure are separated; three or more meeting at one point may not be. Strongly curved trails (fisheye lenses) are masked as one wide band.
+- **Deep Sky.** No median stacking, no drizzle or Bayer drizzle, no mosaics, no plate solving, no multi-session projects. Normalisation matches background level, not star flux. No star mask, star reduction, noise-reduction or local-contrast tools. Stretching is a midtone transfer function; there is no asinh or generalised hyperbolic stretch. Background neutralisation exists only as part of *Remove sky gradient*.
+- **Macro.** No editable depth map, no hybrid (depth-map plus pyramid) method, no ghost detection, no retouching from a chosen source slice, no local re-stacking, no 3D depth view, no output sharpening. Alignment is slice-to-slice similarity (shift, rotation, scale).
+- **Hot pixels** are removed by dark frames and by outlier rejection; they are not counted or reported per frame.
+- **Auto Stack** uses fixed, conservative settings per kind of photography. It does not tune parameters to the data beyond choosing the reference frame, rejecting flawed frames, the automatic stretch and the suggested macro crop.
+
+## Editing
+
+Present: exposure, stretch, black and white point, contrast, highlights, shadows, saturation, vibrance, temperature, tint, histogram, crop, heal, clone, before/after, undo history.
+
+Not present: curves, clarity, dehaze, noise reduction, sharpening, rotation, vignette correction, local (masked) adjustments, a visible history list. These need neighbourhood filtering in both the viewer and the exporter and were not started.
+
+## Workflow
+
+- No batch queue, no automatic export after stacking, no processing history across projects.
+- No customisable keyboard shortcuts or saved workspace layouts; panels can be collapsed. No dual-monitor layout.
+- No first-launch tutorial. Help is the built-in user guide, tooltips and the Beginner explanations.
+- No project archive (a project references photographs by path and does not collect them).
+- Per-frame metadata is limited to camera, focal length, aperture, exposure time, ISO, size and the measured quality values. There is no full EXIF or FITS header browser.
+- Autosave stores the project state (frames, selections, masks, settings, adjustments), not the stacked image. After recovery the stack must be run again. There are no mid-stack checkpoints: a stack interrupted by a crash starts over.
+- The finish notification uses the operating system's notification service. On Windows, toast notifications from applications installed without a registered application identity may be suppressed by the system; the taskbar flash does not depend on that.
+
+## Interface
+
+- The glass material is real backdrop blur with saturation, edge highlights and layered shadows. It does not bend the image behind it (no optical refraction).
+- The histogram redraws immediately; it does not animate between states.
+
+## How each part of the Phase 2 plan ended up
+
+| Plan section | Delivered in 1.1 | Not delivered |
+|---|---|---|
+| 1. Preserve the application | Git checkpoint, baseline tests and benchmark recorded before changes; 0.1.0 projects open in 1.1 | — |
+| 2. Quality assurance | Issue tracker; 55 numerical tests; 45 end-to-end checks driving the real application, on the development tree and on the packaged tree | Windows install and uninstall |
+| 3. Frame analysis | Scores with reasons for blur, missed focus, shake, noise, over- and under-exposure, clouds or stray light, tracking error, fogging trend, duplicates; trail detection; frames that cannot be aligned are reported; every decision can be overridden; nothing is deleted | Per-frame hot-pixel report; machine-learning classifiers (not needed by the tests run) |
+| 4. Smart Auto Stack | Folder drop, type recognition, calibration-frame detection, quality selection, stack, automatic stretch, report, method comparison | Data-driven choice of algorithm and parameters |
+| 5. Star Trails | Detector handles blinking lights, twin lights, crossing trails; cloud and stray-light rejection; clean background; sky equalisation; gap fill; comet and reverse comet; gradient removal; manual masks; restore a detection | Sky/foreground segmentation, animation, timelapse, auto crop |
+| 6. Deep Sky | Calibration classification, integration time, quality weighting, improved kappa-sigma, gradient removal, linear master kept, noise-gain measurement, FWHM and elongation per frame | Multi-session, drizzle, mosaics, plate solving, asinh/GHS, star tools, noise reduction, FITS header viewer |
+| 7. Macro | Breathing correction, sub-pixel registration, halo suppression, shake detection, method comparison | Depth-map tools, ghost detection, source-slice retouch, local re-stack, sharpening, 3D view |
+| 8. Editing workspace | The controls listed under *Editing* above, identical in viewer and export (checked on the running GPU) | Curves, clarity, dehaze, noise reduction, sharpening, rotation, vignette, local masks |
+| 9. Batch and presets | 10 built-in presets, user presets, finish notification | Batch queue, auto export, history |
+| 10. Performance | Buffer reuse (peak memory for 24 MP star trails 4.6 GB → 1.7 GB), memory budget, worker threads, tiled viewer, virtualised lists, benchmarks at 10/50/100/300/500 frames | GPU/CUDA stacking, memory-mapped intermediates |
+| 11. Interface refinement | New controls follow the existing design system; undo grouping made robust on slow machines | Refraction, animated histogram |
+| 12. Professional extras | Autosave, crash recovery, disk-cache management, diagnostics report, offline user guide, basic metadata | Checkpoints, project comparison, custom shortcuts and layouts, dual monitor, archive, export presets, profile management, tutorial |
+| 13. Security and reliability | Originals verified byte-identical after every workflow; corrupt files handled; engine crash recovery; Unicode paths; offline; no administrator rights; no file names in diagnostics | — |
+| 15. Release verification | Unit and end-to-end suites on development and packaged trees; exports verified; recovery verified; installer built | Clean Windows install, launch, uninstall; GPU verification |
