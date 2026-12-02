@@ -17,12 +17,12 @@ export const viewerRef: { current: GLViewer | null } = { current: null };
 function surround(): [number, number, number] { const c = getComputedStyle(document.documentElement).getPropertyValue('--surround').trim(); const n = parseInt(c.slice(1), 16); return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]; }
 
 /** Draggable divider between the single frame (left) and the stacked result (right). */
-export function ImageComparisonSlider({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+export function ImageComparisonSlider({ value, onChange, left = 'Single frame', right = 'Stacked' }: { value: number; onChange: (v: number) => void; left?: string; right?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const move = (e: RPE) => { const r = ref.current!.parentElement!.getBoundingClientRect(); onChange(Math.max(0.02, Math.min(0.98, (e.clientX - r.left) / r.width))); };
   return (
     <>
-      <span className="pill compare-label" style={{ left: 12 }}>Single frame</span><span className="pill compare-label" style={{ right: 12 }}>Stacked</span>
+      <span className="pill compare-label" style={{ left: 12 }}>{left}</span><span className="pill compare-label" style={{ right: 12 }}>{right}</span>
       <div ref={ref} className="compare-handle" style={{ left: `${value * 100}%` }} role="slider" aria-label="Before and after divider" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(value * 100)} tabIndex={0}
         onPointerDown={(e) => { e.stopPropagation(); e.currentTarget.setPointerCapture(e.pointerId); }} onPointerMove={(e) => { if (e.currentTarget.hasPointerCapture(e.pointerId)) move(e); }}
         onKeyDown={(e) => { if (e.key === 'ArrowLeft') onChange(Math.max(0.02, value - 0.02)); if (e.key === 'ArrowRight') onChange(Math.min(0.98, value + 0.02)); }}>
@@ -55,7 +55,9 @@ export function Viewer() {
   const [cloneSrc, setCloneSrc] = useState<[number, number] | null>(null); const drag = useRef<DragMode>(null); const space = useRef(false); const ptrRef = useRef<{ x: number; y: number } | null>(null);
   const selected = p?.frames.find((f) => f.id === s.selectedId) ?? null; const showResult = !!p?.result && s.showResult;
   const srcKey = showResult ? 'result' : selected && selected.status === 'ready' ? `frame:${selected.id}` : '';
-  const refFrame = showResult && s.compare ? (selected?.kind === 'light' && selected.status === 'ready' ? selected : p!.frames.find((f) => f.kind === 'light' && f.flag === 'accepted' && f.status === 'ready')) ?? null : null;
+  const frameRef = showResult && s.compare ? (selected?.kind === 'light' && selected.status === 'ready' ? selected : p!.frames.find((f) => f.kind === 'light' && f.flag === 'accepted' && f.status === 'ready')) ?? null : null;
+  // what the left side of the comparison shows: another stacking method, or a single source frame
+  const useAlt = showResult && s.compareAlt && !!s.alt; const refFrame = useAlt ? { id: 'alt', path: undefined as string | undefined, key: 'alt', label: s.alt!.label } : frameRef ? { id: frameRef.id, path: frameRef.path as string | undefined, key: `frame:${frameRef.id}`, label: 'Single frame' } : null;
 
   // viewer lifecycle
   useEffect(() => {
@@ -72,12 +74,12 @@ export function Viewer() {
   useEffect(() => {
     const v = viewerRef.current; if (!v) return; let dead = false; setReady(false);
     if (!srcKey) { v.setSources(null, null); setLoading(false); useProxy.setState({ key: '', data: null }); return; }
-    const path = showResult ? undefined : selected!.path; const beforeKey = refFrame ? `frame:${refFrame.id}` : '';
+    const path = showResult ? undefined : selected!.path; const beforeKey = refFrame ? refFrame.key : '';
     const t = window.setTimeout(async () => {
       setLoading(true);
       try {
         const info = await engine.openView(srcKey, path); if (dead) return; const after: Source = { key: srcKey, path, info: { ...info, version: showResult ? s.resultVersion : 0 } };
-        let before: Source | null = null; if (beforeKey) { const bi = await engine.openView(beforeKey, refFrame!.path); if (dead) return; if (bi.width === info.width && bi.height === info.height) before = { key: beforeKey, path: refFrame!.path, info: { ...bi, version: 0 } }; else useApp.getState().toast('warn', 'The reference frame has a different size, so it cannot be compared.'); }
+        let before: Source | null = null; if (beforeKey) { const bi = await engine.openView(beforeKey, refFrame!.path); if (dead) return; if (bi.width === info.width && bi.height === info.height) before = { key: beforeKey, path: refFrame!.path, info: { ...bi, version: beforeKey === 'alt' ? s.resultVersion : 0 } }; else useApp.getState().toast('warn', 'The reference frame has a different size, so it cannot be compared.'); }
         v.setSources(after, before, v.image?.width === info.width && v.image?.height === info.height); setReady(true);
         const px = await engine.proxy(srcKey, 512, path); if (!dead) useProxy.setState({ key: `${srcKey}|${s.resultVersion}`, width: px.width, height: px.height, data: new Float32Array(px.data) });
       } catch (e: any) { if (!dead) { useApp.getState().toast('error', e.message); v.setSources(null, null); } } finally { if (!dead) setLoading(false); }
@@ -88,7 +90,7 @@ export function Viewer() {
   const adj = useMemo(() => adjustParams(p?.adjustments ?? { exposure: 0, contrast: 0, blacks: 0, whites: 1, stretch: 0, saturation: 1, temperature: 0, tint: 0 }), [p?.adjustments]);
   useEffect(() => { viewerRef.current?.setAdjust(adj); }, [adj]);
   useEffect(() => { viewerRef.current?.setSplit(refFrame && ready ? split : null); }, [split, refFrame?.id, ready]);
-  useEffect(() => { if (s.compare) { setSplit(0.96); const c = animate(0.96, 0.5, { ...SPRING.space, onUpdate: setSplit }); return () => c.stop(); } }, [s.compare]);
+  useEffect(() => { if (s.compare || s.compareAlt) { setSplit(0.96); const c = animate(0.96, 0.5, { ...SPRING.space, onUpdate: setSplit }); return () => c.stop(); } }, [s.compare, s.compareAlt]);
   useEffect(() => { setDraft(null); }, [s.tool, srcKey]);
   useEffect(() => { const pv = s.preview, c = prevCanvas.current; if (!pv || !c) return; c.width = pv.width; c.height = pv.height; c.getContext('2d')!.putImageData(new ImageData(pv.data as Uint8ClampedArray<ArrayBuffer>, pv.width, pv.height), 0, 0); }, [s.preview]);
   useEffect(() => { const d = (e: KeyboardEvent) => { if (e.code === 'Space' && !(e.target as HTMLElement).closest('input')) space.current = e.type === 'keydown'; }; window.addEventListener('keydown', d); window.addEventListener('keyup', d); return () => { window.removeEventListener('keydown', d); window.removeEventListener('keyup', d); }; }, []);
@@ -161,7 +163,7 @@ export function Viewer() {
           {painting && canPaint && ptr && <circle cx={ptr.x} cy={ptr.y} r={s.brush / 2} fill="none" stroke="#fff" strokeWidth="1.5" style={{ filter: 'drop-shadow(0 0 1.5px rgba(0,0,0,.9))' }} />}
         </svg>
       )}
-      {!running && refFrame && ready && <ImageComparisonSlider value={split} onChange={setSplit} />}
+      {!running && refFrame && ready && <ImageComparisonSlider value={split} onChange={setSplit} left={refFrame.label} right={useAlt ? 'Current result' : 'Stacked'} />}
       {!running && srcKey && !(refFrame && ready) && (
         <div className="view-tag">
           <span className="pill">{showResult ? 'Stacked result' : selected?.name}</span>

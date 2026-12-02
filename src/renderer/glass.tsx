@@ -116,6 +116,14 @@ export function GlassDropdown<T extends string>({ label, value, options, onChang
   );
 }
 
+/** Small glass panel anchored to an element, for details that do not deserve a dialog. */
+export function GlassPopover({ anchor, onClose, children, width = 280 }: { anchor: DOMRect; onClose: () => void; children: ReactNode; width?: number }) {
+  const ref = useRef<HTMLDivElement>(null); const [pos, setPos] = useState({ x: anchor.right + 8, y: anchor.top - 8 });
+  useLayoutEffect(() => { const r = ref.current!.getBoundingClientRect(); setPos({ x: Math.max(8, Math.min(anchor.right + 8, window.innerWidth - r.width - 8)), y: Math.max(8, Math.min(anchor.top - 8, window.innerHeight - r.height - 8)) }); }, [anchor]);
+  useEffect(() => { const down = (e: PointerEvent) => { if (!ref.current?.contains(e.target as Node)) onClose(); }; const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } }; window.addEventListener('pointerdown', down, true); window.addEventListener('keydown', key, true); return () => { window.removeEventListener('pointerdown', down, true); window.removeEventListener('keydown', key, true); }; }, [onClose]);
+  return createPortal(<motion.div ref={ref} className="menu popover glass raised nodrag" role="dialog" style={{ left: pos.x, top: pos.y, width }} initial={{ opacity: 0, scale: 0.95, x: -6 }} animate={{ opacity: 1, scale: 1, x: 0 }} exit={{ opacity: 0, scale: 0.97 }} transition={SPRING.hover}>{children}</motion.div>, document.body);
+}
+
 /** Button that opens a glass menu below itself. */
 export function GlassMenuButton({ items, children, ...btn }: BtnProps & { items: MenuItem[] }) {
   const [open, setOpen] = useState<DOMRect | null>(null);

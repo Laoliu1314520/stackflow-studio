@@ -1,8 +1,9 @@
 // Application state. The project lives here; the engine is told what to do and reports back through events.
 import { create } from 'zustand';
 import { autoStretch } from '../shared/adjust';
-import { defaultAdjustments, defaultSettings, type Adjustments, type ExportOptions, type Frame, type FrameKind, type JobProgress, type MaskStroke, type Mode, type Project, type Rect, type RetouchStroke, type Settings, type StackSettings, type SysInfo, type SysStats } from '../shared/types';
-import { engine, sf } from './api';
+import { assessFrames, classifyFrames } from '../shared/assess';
+import { defaultAdjustments, defaultSettings, type Adjustments, type BackgroundSettings, type ExportOptions, type Frame, type FrameAssessment, type FrameKind, type JobProgress, type MaskStroke, type Mode, type Project, type Rect, type ResultInfo, type RetouchStroke, type Settings, type StackSettings, type SysInfo, type SysStats } from '../shared/types';
+import { engine, sf, type AutosaveEntry } from './api';
 
 export type Tool = 'pan' | 'crop' | 'mask' | 'heal' | 'clone';
 export interface Toast { id: number; kind: 'info' | 'success' | 'error' | 'warn'; text: string; action?: { label: string; run: () => void } }
@@ -19,8 +20,14 @@ export interface State {
   view: 'home' | 'editor'; project: Project | null; projectPath: string | null; dirty: boolean;
   selectedId: string | null; showResult: boolean; compare: boolean; tool: Tool; brush: number; cloneOffset: { dx: number; dy: number };
   job: JobProgress | null; preview: { width: number; height: number; data: Uint8ClampedArray } | null; resultVersion: number;
-  panels: { left: boolean; right: boolean; film: boolean }; modal: null | 'settings' | 'export' | 'shortcuts'; rightTab: 'stack' | 'adjust' | 'artifacts'; filter: 'all' | 'accepted' | 'rejected'; importKind: FrameKind;
+  panels: { left: boolean; right: boolean; film: boolean }; modal: null | 'settings' | 'export' | 'shortcuts' | 'report'; rightTab: 'stack' | 'adjust' | 'artifacts'; filter: 'all' | 'accepted' | 'rejected'; importKind: FrameKind;
   inspector: boolean; toasts: Toast[]; undoStack: Snapshot[]; redoStack: Snapshot[]; busy: string | null; zoomLabel: string;
+  /** A second stack made with another method, for side-by-side comparison with the current result. */
+  alt: { info: ResultInfo; label: string; settings: StackSettings } | null; compareAlt: boolean;
+  /** What smart import recognised, shown until the user dismisses it. */
+  smart: { reasons: string[]; pending: boolean } | null; autosaves: AutosaveEntry[];
+  setMode(mode: Mode): void; smartImport(paths?: string[]): Promise<void>; setBackground(bg: BackgroundSettings): Promise<void>; stackAlt(label: string, mut: (s: StackSettings) => void): Promise<void>; useAlt(): Promise<void>; dropAlt(): void;
+  saveReport(): Promise<void>; recover(id: string): Promise<void>; discardAutosave(id: string): Promise<void>;
   init(): Promise<void>; setSettings(p: Partial<Settings>): Promise<void>; toast(kind: Toast['kind'], text: string, action?: Toast['action']): void; dismiss(id: number): void;
   newProject(mode: Mode): void; goHome(): void; importDialog(kind?: FrameKind, folder?: boolean): Promise<void>; addFiles(paths: string[], kind?: FrameKind): Promise<void>; removeFrames(ids: string[]): void;
   select(id: string | null): void; step(delta: number): void; setFlag(ids: string[], flag: Frame['flag']): void; toggleDetection(frameId: string, detId: string): void; addMask(frameId: string, s: MaskStroke): void; clearMasks(frameId: string): void;
@@ -32,20 +39,18 @@ export interface State {
   save(saveAs?: boolean): Promise<boolean>; open(path?: string): Promise<void>; exportImage(o: Omit<ExportOptions, 'path'>): Promise<void>; set(p: Partial<State>): void;
 }
 
-let toastId = 1; let lastCommit = 0;
+let toastId = 1; let lastCommit = 0; let pendingAlt: { label: string; settings: StackSettings } | null = null;
 const natural = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
 const uid = () => crypto.randomUUID();
 const KIND_ORDER: FrameKind[] = ['light', 'dark', 'flat', 'bias'];
 
-/** Quality score 0..100 for every light frame, relative to the best frame of the project. */
-export function scores(p: Project | null): Map<string, number> {
-  const out = new Map<string, number>(); if (!p) return out; const lights = p.frames.filter((f) => f.kind === 'light' && f.quality);
-  if (p.mode === 'macro') { const mx = Math.max(1e-9, ...lights.map((f) => f.quality!.sharpness ?? 0)); for (const f of lights) out.set(f.id, Math.round(100 * Math.min(1, (f.quality!.sharpness ?? 0) / mx))); return out; }
-  // Night sky: star count relative to the typical frame (cloud, dew and haze lower it); deep sky also weighs star sharpness against the best frame.
-  const stars = lights.map((f) => f.quality!.stars ?? 0).sort((a, b) => a - b); const medStars = Math.max(1, stars[stars.length >> 1] ?? 1); const fw = lights.map((f) => f.quality!.fwhm).filter((v): v is number => !!v); const minF = fw.length ? Math.min(...fw) : 0;
-  for (const f of lights) { const q = f.quality!; const sN = Math.min(1, (q.stars ?? 0) / medStars); const w = q.fwhm && minF ? Math.min(1, minF / q.fwhm) : 0; out.set(f.id, Math.round(100 * (p.mode === 'deepsky' ? 0.5 * sN + 0.5 * w : sN))); }
-  return out;
+/** Score and reasons for every light frame (see shared/assess.ts). Memoised on the frame list. */
+let lastAssess: { frames: Frame[]; mode: Mode; out: Map<string, FrameAssessment> } | null = null;
+export function assess(p: Project | null): Map<string, FrameAssessment> {
+  if (!p) return new Map(); if (lastAssess && lastAssess.frames === p.frames && lastAssess.mode === p.mode) return lastAssess.out;
+  const out = assessFrames(p.frames, p.mode); lastAssess = { frames: p.frames, mode: p.mode, out }; return out;
 }
+export function scores(p: Project | null): Map<string, number> { const out = new Map<string, number>(); for (const [id, a] of assess(p)) out.set(id, a.score); return out; }
 const median = (v: number[]) => { const s = [...v].sort((a, b) => a - b); return s.length ? s[s.length >> 1] : 0; };
 
 export const useApp = create<State>((set, get) => {
@@ -60,12 +65,19 @@ export const useApp = create<State>((set, get) => {
   return {
     ready: false, settings: { theme: 'system', reducedMotion: 'system', reducedTransparency: false, experience: 'beginner', threads: 0, memoryGb: 0, exportFormat: 'tiff16', recent: [] }, sys: null, stats: null, displayGpu: '', version: '',
     view: 'home', project: null, projectPath: null, dirty: false, selectedId: null, showResult: false, compare: false, tool: 'pan', brush: 40, cloneOffset: { dx: 80, dy: 0 },
-    job: null, preview: null, resultVersion: 0, panels: { left: true, right: true, film: true }, modal: null, rightTab: 'stack', filter: 'all', importKind: 'light', inspector: false, toasts: [], undoStack: [], redoStack: [], busy: null, zoomLabel: 'Fit',
+    job: null, preview: null, resultVersion: 0, panels: { left: true, right: true, film: true }, modal: null, rightTab: 'stack', filter: 'all', importKind: 'light', inspector: false, toasts: [], undoStack: [], redoStack: [], busy: null, zoomLabel: 'Fit', alt: null, compareAlt: false, smart: null, autosaves: [],
     set: (p) => set(p),
 
     async init() {
       const [settings, info] = await Promise.all([sf.getSettings(), sf.info()]); set({ settings, version: info.version });
-      engine.on('frame', ({ id, patch }: { id: string; patch: Partial<Frame> }) => patchFrame(id, patch));
+      engine.on('frame', ({ id, patch }: { id: string; patch: Partial<Frame> }) => {
+        patchFrame(id, patch); const st = get(); const p = st.project;
+        if (st.smart?.pending && p && p.frames.length && p.frames.every((f) => f.status !== 'pending')) { // smart import: everything is measured, now sort and recognise
+          const c = classifyFrames(p.frames); const kinds: FrameKind[] = ['light', 'dark', 'flat', 'bias'];
+          touch((n) => { n.mode = c.mode; n.name = `${MODES[c.mode].title} ${new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`; n.frames = n.frames.map((f) => ({ ...f, kind: c.mode === 'macro' ? 'light' : c.kinds.get(f.id) ?? f.kind })).sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind) || natural(a.name, b.name)); });
+          set({ smart: { reasons: c.reasons, pending: false }, selectedId: get().project!.frames.find((f) => f.kind === 'light')?.id ?? null, rightTab: 'stack' }); get().toast('success', `Recognised as ${MODES[c.mode].title}. ${c.counts.light} light frame${c.counts.light === 1 ? '' : 's'} ready.`);
+        }
+      });
       engine.on('sys', (stats: SysStats) => set({ stats }));
       engine.on('preview', (d: { width: number; height: number; data: ArrayBuffer }) => { if (get().job?.state === 'running') set({ preview: { width: d.width, height: d.height, data: new Uint8ClampedArray(d.data) } }); });
       engine.on('suggestCrop', (r: Rect) => { if (!get().project?.crop) touch((p) => { p.crop = r; }); });
@@ -73,9 +85,13 @@ export const useApp = create<State>((set, get) => {
       engine.on('job', (j: JobProgress) => {
         const prev = get().job; if (prev && prev.jobId !== j.jobId && prev.state === 'running') return; set({ job: j });
         if (j.state === 'running') return; void engine.statsStop();
+        if (j.jobId.startsWith('alt:')) { const pend = pendingAlt; pendingAlt = null; set({ preview: null });
+          if (j.state === 'done' && j.result && pend) { set({ alt: { info: j.result, label: pend.label, settings: pend.settings }, compareAlt: true, compare: false, showResult: true, resultVersion: get().resultVersion + 1 }); get().toast('success', `Comparison ready: ${pend.label} on the left, the current result on the right.`); }
+          else if (j.state === 'error') get().toast('error', j.error ?? 'The comparison stack failed'); else if (j.state === 'cancelled') get().toast('info', 'Comparison cancelled.');
+          return; }
         if (j.state === 'done' && j.result) { const res = j.result;
           touch((p) => { const fresh = !p.result; p.result = res; p.retouch = []; if (p.mode === 'deepsky' && (fresh || p.adjustments.stretch === 0)) p.adjustments = { ...p.adjustments, ...autoStretch(res.median, res.mad) }; });
-          set({ showResult: true, preview: null, resultVersion: get().resultVersion + 1, rightTab: get().project?.experience === 'beginner' ? 'adjust' : get().rightTab, undoStack: [], redoStack: [] });
+          set({ alt: null, compareAlt: false, showResult: true, preview: null, resultVersion: get().resultVersion + 1, rightTab: get().project?.experience === 'beginner' ? 'adjust' : get().rightTab, undoStack: [], redoStack: [] });
           get().toast('success', res.summary + (j.warnings.length ? `. ${j.warnings.length} warning${j.warnings.length === 1 ? '' : 's'} — see the processing panel.` : '.'));
         } else if (j.state === 'error') { set({ preview: null }); get().toast('error', j.error ?? 'Stacking failed'); }
         else if (j.state === 'cancelled') { set({ preview: null }); get().toast('info', 'Stacking cancelled. Nothing was changed.'); }
@@ -87,7 +103,9 @@ export const useApp = create<State>((set, get) => {
       sf.onEngineDown(() => engine.down()); sf.onOpenProject((p) => void get().open(p));
       sf.onRequestClose(async () => { if (await get().guardUnsaved()) await sf.closeNow(); });
       useApp.subscribe((st, prev) => { if (st.dirty !== prev.dirty) void sf.setDirty(st.dirty); });
-      await sf.connectEngine(); set({ ready: true });
+      await sf.connectEngine(); set({ ready: true, autosaves: await sf.autosaveList() });
+      // Autosave: the project description (not the stacked pixels) is written every 45 seconds while there are unsaved changes.
+      setInterval(() => { const st = get(); const p = st.project; if (p && st.dirty && p.frames.length) void sf.autosaveWrite(p.id, JSON.stringify({ project: { ...p, result: null, retouch: [] }, path: st.projectPath, savedAt: Date.now() })); }, 45000);
     },
     async setSettings(p) { set({ settings: await sf.setSettings(p) }); },
     toast(kind, text, action) { const id = toastId++; set({ toasts: [...get().toasts, { id, kind, text, action }].slice(-4) }); setTimeout(() => get().dismiss(id), kind === 'error' ? 9000 : 5500); },
@@ -96,7 +114,7 @@ export const useApp = create<State>((set, get) => {
     newProject(mode) {
       void engine.resetResult(); const now = Date.now();
       set({ project: { version: 1, id: uid(), name: `${MODES[mode].title} ${new Date(now).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`, mode, experience: get().settings.experience, frames: [], settings: defaultSettings(), adjustments: defaultAdjustments(), crop: null, retouch: [], result: null, createdAt: now, updatedAt: now },
-        projectPath: null, dirty: false, view: 'editor', selectedId: null, showResult: false, compare: false, tool: 'pan', job: null, preview: null, undoStack: [], redoStack: [], rightTab: 'stack', filter: 'all', importKind: 'light' });
+        projectPath: null, dirty: false, view: 'editor', selectedId: null, showResult: false, compare: false, tool: 'pan', job: null, preview: null, undoStack: [], redoStack: [], rightTab: 'stack', filter: 'all', importKind: 'light', alt: null, compareAlt: false, smart: null });
     },
     goHome() { set({ view: 'home', tool: 'pan' }); },
     async importDialog(kind, folder) { const k = kind ?? get().importKind; const paths = folder ? await sf.openFolder() : await sf.openImages(`Import ${k} frames`); if (paths.length) await get().addFiles(paths, k); },
@@ -117,7 +135,7 @@ export const useApp = create<State>((set, get) => {
       const now = Date.now(); const st = get().undoStack; if (st.length && st[st.length - 1].label === label && now - lastCommit < 900 && !get().redoStack.length) { lastCommit = now; return; }
       lastCommit = now; const s = snapshot(label); if (s) set({ undoStack: [...st.slice(-79), s], redoStack: [] });
     },
-    setFlag(ids, flag) { const s = new Set(ids); get().commit(flag === 'rejected' ? 'Reject frames' : 'Restore frames'); touch((n) => { n.frames = n.frames.map((f) => (s.has(f.id) ? { ...f, flag, autoReason: undefined } : f)); }); },
+    setFlag(ids, flag) { const s = new Set(ids); get().commit(flag === 'rejected' ? 'Reject frames' : 'Restore frames'); touch((n) => { n.frames = n.frames.map((f) => (s.has(f.id) ? { ...f, flag, autoReason: undefined, userKeep: flag === 'accepted' && (f.autoReason || f.userKeep) ? true : f.userKeep } : f)); }); },
     toggleDetection(frameId, detId) { get().commit('Toggle trail removal'); touch((n) => { n.frames = n.frames.map((f) => (f.id === frameId ? { ...f, detections: f.detections?.map((d) => (d.id === detId ? { ...d, enabled: !d.enabled } : d)) } : f)); }); },
     addMask(frameId, s) { get().commit('Paint mask'); touch((n) => { n.frames = n.frames.map((f) => (f.id === frameId ? { ...f, masks: [...(f.masks ?? []), s] } : f)); }); },
     clearMasks(frameId) { get().commit('Clear mask'); touch((n) => { n.frames = n.frames.map((f) => (f.id === frameId ? { ...f, masks: [] } : f)); }); },
@@ -131,15 +149,12 @@ export const useApp = create<State>((set, get) => {
     setExperience(e) { touch((n) => { n.experience = e; }); void get().setSettings({ experience: e }); },
     rename(name) { touch((n) => { n.name = name.trim() || n.name; }); },
 
-    /** Rejects clear outliers before stacking and says why. Returns how many frames were rejected. */
+    /** Rejects the frames the assessment found unusable, and says why. Frames the user restored are left alone. */
     autoSelect(silent) {
-      const p = get().project; if (!p) return 0; const lights = p.frames.filter((f) => f.kind === 'light' && f.flag === 'accepted' && f.quality); const reasons = new Map<string, string>();
-      if (p.mode === 'deepsky' && lights.length >= 4) { const mf = median(lights.map((f) => f.quality!.fwhm ?? 0).filter(Boolean)), ms = median(lights.map((f) => f.quality!.stars ?? 0));
-        for (const f of lights) { const q = f.quality!; if (mf && q.fwhm && q.fwhm > mf * 1.6) reasons.set(f.id, `Stars are ${(q.fwhm / mf).toFixed(1)}× wider than usual (blur or wind)`); else if (ms >= 10 && (q.stars ?? 0) < ms * 0.4) reasons.set(f.id, 'Far fewer stars than the other frames (cloud or dew)'); } }
-      if (p.mode === 'trails' && lights.length >= 4) { const mb = median(lights.map((f) => f.quality!.background ?? 0)); for (const f of lights) if (mb > 0 && (f.quality!.background ?? 0) > Math.max(mb * 4, mb + 0.08)) reasons.set(f.id, 'Much brighter than the other frames (stray light)'); }
-      if (p.mode === 'macro' && lights.length >= 4) { const ms = median(lights.map((f) => f.quality!.sharpness ?? 0)); for (const f of lights) if (ms > 0 && (f.quality!.sharpness ?? 0) < ms * 0.2) reasons.set(f.id, 'No sharp area found (motion blur or missed focus)'); }
+      const p = get().project; if (!p) return 0; const a = assess(p); const reasons = new Map<string, string>();
+      for (const f of p.frames) { if (f.kind !== 'light' || f.flag !== 'accepted' || f.userKeep) continue; const bad = a.get(f.id)?.issues.find((i) => i.severity === 'reject'); if (bad) reasons.set(f.id, bad.text); }
       if (reasons.size) { get().commit('Auto-select frames'); touch((n) => { n.frames = n.frames.map((f) => (reasons.has(f.id) ? { ...f, flag: 'rejected', autoReason: reasons.get(f.id) } : f)); }); }
-      if (!silent) get().toast('info', reasons.size ? `${reasons.size} frame${reasons.size === 1 ? '' : 's'} rejected automatically. Open the library to see why.` : 'All frames look consistent — none rejected.');
+      if (!silent) get().toast('info', reasons.size ? `${reasons.size} frame${reasons.size === 1 ? '' : 's'} rejected automatically. The library shows why; restore any of them with P.` : 'All frames look usable — none rejected.');
       return reasons.size;
     },
 
@@ -150,11 +165,35 @@ export const useApp = create<State>((set, get) => {
       const cur = get().project!; const lights = cur.frames.filter((f) => f.kind === 'light' && f.flag === 'accepted' && f.status === 'ready');
       const need = cur.mode === 'trails' ? 2 : 2; if (lights.length < need) { get().toast('warn', `Add at least ${need} ${MODES[cur.mode].unit} to stack.`); return; }
       const sc = scores(cur); const best = cur.settings.deepsky.referenceId && lights.some((f) => f.id === cur.settings.deepsky.referenceId) ? cur.settings.deepsky.referenceId : [...lights].sort((a, b) => (sc.get(b.id) ?? 0) - (sc.get(a.id) ?? 0))[0]?.id;
-      const jobId = uid(); set({ job: { jobId, state: 'running', stage: 'Preparing', stageIndex: 0, stageCount: 1, done: 0, total: lights.length, fraction: 0, accepted: 0, rejected: 0, airplanes: 0, satellites: 0, elapsed: 0, warnings: [] }, preview: null, tool: 'pan', compare: false });
+      void engine.dropAlt(); const jobId = uid(); set({ alt: null, compareAlt: false, job: { jobId, state: 'running', stage: 'Preparing', stageIndex: 0, stageCount: 1, done: 0, total: lights.length, fraction: 0, accepted: 0, rejected: 0, airplanes: 0, satellites: 0, elapsed: 0, warnings: [] }, preview: null, tool: 'pan', compare: false });
       void engine.statsStart();
       try { await engine.stack({ jobId, mode: cur.mode, frames: cur.frames.filter((f) => f.status === 'ready'), settings: cur.settings, referenceId: best }); } catch (e: any) { set({ job: null }); get().toast('error', e.message); }
     },
     cancelStack() { void engine.cancel(); },
+
+    setMode(mode) { const p = get().project; if (!p || p.mode === mode) return; if (p.result) void engine.resetResult(); touch((n) => { n.mode = mode; n.result = null; n.retouch = []; n.crop = null; if (mode === 'macro') n.frames = n.frames.map((f) => ({ ...f, kind: 'light' as const })); }); set({ showResult: false, compare: false, alt: null, compareAlt: false, undoStack: [], redoStack: [] }); },
+    async smartImport(pathsArg) {
+      const paths = pathsArg ?? (await sf.openFolder()); if (!paths.length) { if (pathsArg) get().toast('info', 'No supported image files were found.'); return; } if (!(await get().guardUnsaved())) return;
+      get().newProject('deepsky'); set({ smart: { reasons: [], pending: true } }); await get().addFiles(paths, 'light');
+    },
+    async setBackground(bg) { const p = get().project; if (!p?.result) return; get().commit(bg.enabled ? 'Remove sky gradient' : 'Restore sky gradient'); set({ busy: 'Modelling the sky background' });
+      try { const r = await engine.setBackground(bg); touch((n) => { n.background = bg; if (n.result) n.result = { ...n.result, median: r.median, mad: r.mad }; if (n.mode === 'deepsky') n.adjustments = { ...n.adjustments, ...autoStretch(r.median, r.mad) }; }); set({ resultVersion: get().resultVersion + 1 }); }
+      catch (e: any) { get().toast('error', e.message); } finally { set({ busy: null }); } },
+    async stackAlt(label, mut) {
+      const p = get().project; if (!p?.result || get().job?.state === 'running') return; const settings = structuredClone(p.settings); mut(settings); const lights = p.frames.filter((f) => f.kind === 'light' && f.flag === 'accepted' && f.status === 'ready');
+      const sc = scores(p); const best = [...lights].sort((a, b) => (sc.get(b.id) ?? 0) - (sc.get(a.id) ?? 0))[0]?.id; const jobId = 'alt:' + uid(); pendingAlt = { label, settings };
+      set({ job: { jobId, state: 'running', stage: 'Preparing', stageIndex: 0, stageCount: 1, done: 0, total: lights.length, fraction: 0, accepted: 0, rejected: 0, airplanes: 0, satellites: 0, elapsed: 0, warnings: [] }, preview: null, tool: 'pan', compare: false, compareAlt: false }); void engine.statsStart();
+      try { await engine.stack({ jobId, mode: p.mode, frames: p.frames.filter((f) => f.status === 'ready'), settings, referenceId: p.settings.deepsky.referenceId ?? best, slot: 'alt' }); } catch (e: any) { pendingAlt = null; set({ job: null }); get().toast('error', e.message); }
+    },
+    async useAlt() { const a = get().alt; const p = get().project; if (!a || !p) return; try { const info = await engine.promoteAlt(a.info); touch((n) => { n.result = info; n.settings = a.settings; n.retouch = []; }); set({ alt: null, compareAlt: false, resultVersion: get().resultVersion + 1, undoStack: [], redoStack: [] }); get().toast('success', `${a.label} is now the result.`); } catch (e: any) { get().toast('error', e.message); } },
+    dropAlt() { void engine.dropAlt(); set({ alt: null, compareAlt: false }); },
+    async saveReport() { const p = get().project; if (!p?.result) return; const path = await sf.save({ title: 'Save processing report', defaultName: `${p.name.replace(/[<>:"/\\|?*]/g, '')} report.md`, ext: 'md', label: 'Markdown document' }); if (!path) return;
+      try { await sf.writeText(path, reportMarkdown(p, get().job)); get().toast('success', 'Report saved.', { label: 'Show in folder', run: () => void sf.showInFolder(path) }); } catch (e: any) { get().toast('error', `The report could not be saved: ${e.message}`); } },
+    async recover(id) { const a = await sf.autosaveRead(id); if (!a) { get().toast('error', 'That autosave can no longer be read.'); set({ autosaves: await sf.autosaveList() }); return; } if (!(await get().guardUnsaved())) return; void engine.resetResult();
+      const p = a.project; p.frames = p.frames.map((f) => ({ ...f, status: 'pending' as const, thumb: undefined, error: undefined })); p.result = null; p.retouch = [];
+      set({ project: p, projectPath: a.path, dirty: true, view: 'editor', selectedId: p.frames.find((f) => f.kind === 'light')?.id ?? null, showResult: false, compare: false, tool: 'pan', job: null, preview: null, undoStack: [], redoStack: [], rightTab: 'stack', alt: null, compareAlt: false, smart: null });
+      await engine.addFrames(p.frames.map((f) => ({ id: f.id, path: f.path }))); get().toast('info', 'Recovered. Frames, selections, masks and settings are back; stack again to recreate the image.'); },
+    async discardAutosave(id) { await sf.autosaveClear(id); set({ autosaves: await sf.autosaveList() }); },
 
     async undo() { const st = get().undoStack; const s = st[st.length - 1]; if (!s) return; const cur = snapshot(s.label)!; set({ undoStack: st.slice(0, -1), redoStack: [...get().redoStack, cur] }); await restore(s); },
     async redo() { const st = get().redoStack; const s = st[st.length - 1]; if (!s) return; const cur = snapshot(s.label)!; set({ redoStack: st.slice(0, -1), undoStack: [...get().undoStack, cur] }); await restore(s); },
@@ -163,7 +202,7 @@ export const useApp = create<State>((set, get) => {
       const p = get().project; if (!p || !get().dirty || (!p.frames.length && !p.result)) return true;
       if (get().job?.state === 'running') { const r = await sf.ask({ message: 'Stacking is still running.', detail: 'Leaving now cancels it. The project itself is not changed.', buttons: ['Keep stacking', 'Cancel stacking and continue'], cancelId: 0 }); if (r !== 1) return false; get().cancelStack(); }
       const r = await sf.ask({ message: `Save changes to “${p.name}”?`, detail: 'Your changes will be lost if you do not save them.', buttons: ['Save', 'Do not save', 'Cancel'], cancelId: 2 });
-      if (r === 2) return false; if (r === 0) return get().save(); return true;
+      if (r === 2) return false; if (r === 0) return get().save(); await sf.autosaveClear(p.id); set({ autosaves: await sf.autosaveList() }); return true;
     },
     async startProject(mode, paths) { if (!(await get().guardUnsaved())) return; get().newProject(mode); if (paths?.length) await get().addFiles(paths, 'light'); },
     async save(saveAs) {
@@ -172,13 +211,13 @@ export const useApp = create<State>((set, get) => {
       set({ busy: 'Saving project' });
       try { await engine.saveProject(path, p); let thumb = p.frames.find((f) => f.kind === 'light' && f.thumb)?.thumb; if (p.result) { try { thumb = await engine.resultThumb(p.id, p.adjustments); } catch { /* keep frame thumbnail */ } }
         const recent = [{ path, name: p.name, mode: p.mode, thumb, updatedAt: Date.now() }, ...get().settings.recent.filter((r) => r.path !== path)].slice(0, 12); await get().setSettings({ recent });
-        set({ projectPath: path, dirty: false }); get().toast('success', 'Project saved.'); return true;
+        set({ projectPath: path, dirty: false }); void sf.autosaveClear(p.id).then(async () => set({ autosaves: await sf.autosaveList() })); get().toast('success', 'Project saved.'); return true;
       } catch (e: any) { get().toast('error', `The project could not be saved: ${e.message}`); return false; } finally { set({ busy: null }); }
     },
     async open(pathArg) {
       if (!(await get().guardUnsaved())) return; const path = pathArg ?? (await sf.openProject()); if (!path) return; set({ busy: 'Opening project' });
       try { const r = await engine.loadProject(path); const p = r.project; p.frames = p.frames.map((f) => ({ ...f, status: 'pending' as const, thumb: undefined, error: undefined }));
-        set({ project: p, projectPath: path, dirty: false, view: 'editor', selectedId: p.frames.find((f) => f.kind === 'light')?.id ?? null, showResult: r.resultLoaded, compare: false, tool: 'pan', job: null, preview: null, undoStack: [], redoStack: [], resultVersion: get().resultVersion + 1, rightTab: r.resultLoaded ? 'adjust' : 'stack' });
+        set({ alt: null, compareAlt: false, smart: null, project: p, projectPath: path, dirty: false, view: 'editor', selectedId: p.frames.find((f) => f.kind === 'light')?.id ?? null, showResult: r.resultLoaded, compare: false, tool: 'pan', job: null, preview: null, undoStack: [], redoStack: [], resultVersion: get().resultVersion + 1, rightTab: r.resultLoaded ? 'adjust' : 'stack' });
         await engine.addFrames(p.frames.map((f) => ({ id: f.id, path: f.path }))); if (r.warning) get().toast('warn', r.warning);
         await get().setSettings({ recent: [{ path, name: p.name, mode: p.mode, thumb: get().settings.recent.find((x) => x.path === path)?.thumb, updatedAt: Date.now() }, ...get().settings.recent.filter((x) => x.path !== path)].slice(0, 12) });
       } catch (e: any) { get().toast('error', e.message); if (/could not be read/.test(e.message)) await get().setSettings({ recent: get().settings.recent.filter((x) => x.path !== path) }); } finally { set({ busy: null }); }
@@ -193,3 +232,25 @@ export const useApp = create<State>((set, get) => {
     },
   };
 });
+
+const hms = (sec: number) => { const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), r = Math.round(sec % 60); return h ? `${h} h ${m} min` : m ? `${m} min ${r} s` : `${r} s`; };
+export { hms };
+/** Processing report as Markdown: what was stacked, how, what was left out and why. */
+export function reportMarkdown(p: Project, job: JobProgress | null): string {
+  const r = p.result!; const a = assess(p); const lights = p.frames.filter((f) => f.kind === 'light'); const used = lights.filter((f) => f.flag === 'accepted'), rejected = lights.filter((f) => f.flag === 'rejected'); const st = p.settings;
+  const cal = (['dark', 'flat', 'bias'] as const).map((k) => [k, p.frames.filter((f) => f.kind === k).length] as const).filter(([, n]) => n);
+  const method = p.mode === 'trails' ? `Blend: ${st.trails.blend}; clean background: ${st.trails.cleanBackground ? 'on' : 'off'}; sky equalisation: ${st.trails.equalize ? 'on' : 'off'}; trail removal: ${st.trails.removeStreaks ? `on (threshold ${st.trails.streakSigma} sigma)` : 'off'}`
+    : p.mode === 'deepsky' ? `Method: ${st.deepsky.method}${st.deepsky.method === 'sigma' ? ` (kappa ${st.deepsky.kappa})` : ''}; transform: ${st.deepsky.transform}; resampling: ${st.deepsky.interpolation}; background matching: ${st.deepsky.normalize ? 'on' : 'off'}; quality weighting: ${st.deepsky.weighting ? 'on' : 'off'}`
+    : `Method: ${st.macro.method}; alignment: ${st.macro.align ? 'on' : 'off'}; exposure matching: ${st.macro.matchExposure ? 'on' : 'off'}; halo suppression: ${st.macro.haloClamp ? 'on' : 'off'}`;
+  const lines = [`# ${p.name}`, '', `Processing report from StackFlow Studio, ${new Date(r.createdAt).toLocaleString()}.`, '', '## Result', '', `- ${r.summary}.`, `- Image size: ${r.width} × ${r.height} pixels.`];
+  if (r.seconds) lines.push(`- Processing time: ${hms(r.seconds)}.`); if (r.integration) lines.push(`- Total exposure of the frames used: ${hms(r.integration)}.`);
+  if (r.noiseGain) lines.push(`- Measured background noise: ${r.noiseGain.toFixed(1)} times lower than in a typical single frame${p.mode === 'deepsky' ? ` (the ideal for ${r.frames} equal frames is ${Math.sqrt(r.frames).toFixed(1)})` : ''}.`);
+  if (p.background?.enabled) lines.push(`- Sky gradient removed (polynomial of order ${p.background.degree}).`); if (p.crop) lines.push(`- Crop: ${Math.round(p.crop.w)} × ${Math.round(p.crop.h)} pixels.`); if (p.retouch.length) lines.push(`- ${p.retouch.length} retouching stroke${p.retouch.length === 1 ? '' : 's'}.`);
+  lines.push('', '## Settings', '', `- Mode: ${MODES[p.mode].title} (${p.experience === 'beginner' ? 'automatic settings' : 'professional settings'}).`, `- ${method}.`, `- RAW demosaicing: ${st.common.demosaic}.`); if (cal.length) lines.push(`- Calibration frames: ${cal.map(([k, n]) => `${n} ${k}`).join(', ')}.`);
+  lines.push('', '## Frames', '', `${used.length} used, ${rejected.length} rejected, of ${lights.length}.`, '', '| Frame | Score | Status | Notes |', '|---|---|---|---|');
+  for (const f of lights) { const as = a.get(f.id); const notes = [f.autoReason, ...(as?.issues.map((i) => i.text) ?? []), ...(f.detections ?? []).map((d) => `${d.kind} trail ${d.enabled ? 'removed' : 'kept'}`), f.masks?.length ? 'painted mask' : '', f.userKeep ? 'restored by you' : ''].filter((x, i, arr) => x && arr.indexOf(x) === i);
+    lines.push(`| ${f.name} | ${as?.score ?? ''} | ${f.status === 'error' ? 'unreadable' : f.flag} | ${notes.join('; ')} |`); }
+  if (r.dropped?.length) { lines.push('', '## Left out during stacking', ''); for (const d of r.dropped) lines.push(`- ${d.name}: ${d.reason}`); }
+  if (job?.state === 'done' && job.warnings.length) { lines.push('', '## Warnings', ''); for (const w of job.warnings) lines.push(`- ${w}`); }
+  lines.push('', 'Source photographs were only read. Adjustments, crop and retouching are stored in the project and do not alter the stacked data.', ''); return lines.join('\n');
+}

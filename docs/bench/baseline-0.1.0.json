@@ -1,0 +1,185 @@
+{
+ "label": "baseline-0.1.0",
+ "date": "2026-12-02T16:48:08.706Z",
+ "machine": {
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "logicalCores": 2,
+  "workerThreads": 1,
+  "ramGb": 7.8,
+  "gpu": "none (no GPU in this environment)",
+  "os": "Linux 6.18.44-fc-v1098"
+ },
+ "rows": [
+  {
+   "name": "trails-10",
+   "mode": "trails",
+   "frames": 10,
+   "resolution": "6000×4000",
+   "megapixels": 24,
+   "seconds": 14.6,
+   "secondsPerFrame": 1.46,
+   "peakRamGb": 2.1,
+   "state": "done",
+   "summary": "10 frames blended (lighten), 2 trails masked",
+   "resultMean": 0.032448,
+   "resultSamples": [
+    0.02519,
+    0.03071,
+    0.03071,
+    0.0356
+   ]
+  },
+  {
+   "name": "trails-50",
+   "mode": "trails",
+   "frames": 50,
+   "resolution": "6000×4000",
+   "megapixels": 24,
+   "seconds": 68.9,
+   "secondsPerFrame": 1.38,
+   "peakRamGb": 4.6,
+   "state": "done",
+   "summary": "50 frames blended (lighten), 4 trails masked",
+   "resultMean": 0.036106,
+   "resultSamples": [
+    0.02843,
+    0.03434,
+    0.03071,
+    0.03689
+   ]
+  },
+  {
+   "name": "trails-100",
+   "mode": "trails",
+   "frames": 100,
+   "resolution": "6000×4000",
+   "megapixels": 24,
+   "seconds": 136.1,
+   "secondsPerFrame": 1.36,
+   "peakRamGb": 4.37,
+   "state": "done",
+   "summary": "100 frames blended (lighten), 8 trails masked",
+   "resultMean": 0.038937,
+   "resultSamples": [
+    0.02843,
+    0.03434,
+    0.0319,
+    0.0382
+   ]
+  },
+  {
+   "name": "trails-300 (the 100 files, three times over)",
+   "mode": "trails",
+   "frames": 300,
+   "resolution": "6000×4000",
+   "megapixels": 24,
+   "seconds": 440.4,
+   "secondsPerFrame": 1.47,
+   "peakRamGb": 4.62,
+   "state": "done",
+   "summary": "300 frames blended (lighten), 24 trails masked",
+   "resultMean": 0.038937,
+   "resultSamples": [
+    0.02843,
+    0.03434,
+    0.0319,
+    0.0382
+   ]
+  },
+  {
+   "name": "deepsky-10-trimmed",
+   "mode": "deepsky",
+   "frames": 10,
+   "resolution": "4000×3000",
+   "megapixels": 12,
+   "seconds": 41,
+   "secondsPerFrame": 4.1,
+   "peakRamGb": 2.29,
+   "state": "done",
+   "summary": "10 frames aligned and stacked (trimmed average)",
+   "resultMean": 0.050505,
+   "resultSamples": [
+    0.0486,
+    0.04858,
+    0.05032,
+    0.04649
+   ]
+  },
+  {
+   "name": "deepsky-30-trimmed",
+   "mode": "deepsky",
+   "frames": 30,
+   "resolution": "4000×3000",
+   "megapixels": 12,
+   "seconds": 122.3,
+   "secondsPerFrame": 4.08,
+   "peakRamGb": 2.23,
+   "state": "done",
+   "summary": "30 frames aligned and stacked (trimmed average)",
+   "resultMean": 0.05051,
+   "resultSamples": [
+    0.04955,
+    0.05121,
+    0.04945,
+    0.04845
+   ]
+  },
+  {
+   "name": "deepsky-10-kappa-sigma",
+   "mode": "deepsky",
+   "frames": 10,
+   "resolution": "4000×3000",
+   "megapixels": 12,
+   "seconds": 67.6,
+   "secondsPerFrame": 6.76,
+   "peakRamGb": 2.36,
+   "state": "done",
+   "summary": "10 frames aligned and stacked (kappa-sigma 2.5), 1 trail rejected",
+   "resultMean": 0.050501,
+   "resultSamples": [
+    0.04884,
+    0.04933,
+    0.05039,
+    0.04584
+   ]
+  },
+  {
+   "name": "macro-10-pyramid",
+   "mode": "macro",
+   "frames": 10,
+   "resolution": "4000×3000",
+   "megapixels": 12,
+   "seconds": 63.4,
+   "secondsPerFrame": 6.34,
+   "peakRamGb": 2.2,
+   "state": "done",
+   "summary": "10 frames fused (pyramid)",
+   "resultMean": 0.251358,
+   "resultSamples": [
+    0.24907,
+    0.25161,
+    0.25151,
+    0.25246
+   ]
+  },
+  {
+   "name": "macro-10-weighted",
+   "mode": "macro",
+   "frames": 10,
+   "resolution": "4000×3000",
+   "megapixels": 12,
+   "seconds": 65.7,
+   "secondsPerFrame": 6.57,
+   "peakRamGb": 1.73,
+   "state": "done",
+   "summary": "10 frames fused (weighted average)",
+   "resultMean": 0.251724,
+   "resultSamples": [
+    0.24911,
+    0.25051,
+    0.25052,
+    0.25026
+   ]
+  }
+ ]
+}

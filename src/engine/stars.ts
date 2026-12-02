@@ -2,7 +2,7 @@
 import { quickselect } from './image';
 import type { Mat } from './kernels';
 
-export interface Star { x: number; y: number; flux: number; fwhm: number; peak: number }
+export interface Star { x: number; y: number; flux: number; fwhm: number; peak: number; /** elongation 0..1 */ ecc: number; /** orientation of the long axis, radians */ theta: number }
 export interface StarField { stars: Star[]; background: number; noise: number }
 
 /** Detects stars on a linear luminance plane. Coordinates are sub-pixel centroids in plane pixels. */
@@ -40,7 +40,7 @@ export function detectStars(lum: Float32Array, w: number, h: number, opts: { sig
       const tr = mxx + myy, det = mxx * myy - mxy * mxy; const disc = Math.sqrt(Math.max(0, (tr * tr) / 4 - det)); const l1 = tr / 2 + disc, l2 = Math.max(1e-6, tr / 2 - disc);
       if (l1 / l2 > 6.25) continue; // elongated: trail or line, not a star
       const fwhm = 2.3548 * Math.sqrt(Math.max(1e-6, tr / 2)); if (fwhm < 0.8) continue;
-      stars.push({ x: x + cx, y: y + cy, flux: sum, fwhm, peak: v - b });
+      stars.push({ x: x + cx, y: y + cy, flux: sum, fwhm, peak: v - b, ecc: Math.sqrt(Math.max(0, 1 - l2 / l1)), theta: 0.5 * Math.atan2(2 * mxy, mxx - myy) });
     }
   }
   stars.sort((p, q) => q.flux - p.flux); if (stars.length > maxStars) stars.length = maxStars;

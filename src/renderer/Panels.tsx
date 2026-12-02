@@ -1,10 +1,10 @@
 // Right sidebar: stacking controls (beginner and professional), tone adjustments with histogram, artifact review.
-import { Plane, RotateCcw, Satellite, Sparkles, Wand2 } from 'lucide-react';
+import { FileText, GitCompareArrows, Plane, RotateCcw, Satellite, Sparkles, Wand2 } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import { adjustParams, applyAdjust } from '../shared/adjust';
-import { defaultAdjustments, type Adjustments, type FrameKind } from '../shared/types';
-import { GlassDropdown, GlassSlider, GlassToggle, LiquidGlassButton } from './glass';
-import { MODES, useApp } from './store';
+import { defaultAdjustments, type Adjustments, type FrameKind, type Mode, type StackSettings } from '../shared/types';
+import { GlassDropdown, GlassMenuButton, GlassSlider, GlassToggle, LiquidGlassButton, type MenuItem } from './glass';
+import { hms, MODES, useApp } from './store';
 import { useProxy } from './Viewer';
 
 const pct = (v: number) => `${Math.round(v * 100)}%`;
@@ -42,6 +42,11 @@ export function AdjustPanel() {
       <GlassSlider label="Saturation" value={a.saturation} min={0} max={2} step={0.01} defaultValue={d.saturation} format={pct} onChange={set('saturation')} onStart={start} />
       <GlassSlider label="Temperature" value={a.temperature} min={-1} max={1} step={0.01} defaultValue={d.temperature} format={signed} onChange={set('temperature')} onStart={start} />
       <GlassSlider label="Tint" value={a.tint} min={-1} max={1} step={0.01} defaultValue={d.tint} format={signed} onChange={set('tint')} onStart={start} />
+      {p.mode !== 'macro' && (<>
+        <div className="section-title">Sky background</div>
+        <GlassToggle label="Remove sky gradient" hint="Fits a smooth model to the sky background (light pollution, moonlight) and subtracts it. Objects are excluded from the fit." checked={!!p.background?.enabled} disabled={!p.result} onChange={(v) => s.setBackground({ enabled: v, degree: p.background?.degree ?? 2 })} />
+        {p.background?.enabled && <GlassDropdown label="Model" value={String(p.background.degree) as '1' | '2' | '3'} onChange={(v) => s.setBackground({ enabled: true, degree: Number(v) as 1 | 2 | 3 })} options={[{ value: '1', label: 'Plane (simple gradient)' }, { value: '2', label: 'Quadratic' }, { value: '3', label: 'Cubic (complex gradients)' }]} />}
+      </>)}
       <p className="hint" style={{ marginTop: 10 }}>Adjustments never change the stacked data. They are applied on screen and when exporting TIFF 16-bit, PNG or JPEG. Double-click a slider to reset it.</p>
     </div>
   );
@@ -57,31 +62,55 @@ function Calibration({ kinds }: { kinds: FrameKind[] }) {
   </>);
 }
 
+/** Other ways to stack the same frames, offered for side-by-side comparison with the current result. */
+function alternatives(mode: Mode, st: StackSettings): { label: string; mut: (s: StackSettings) => void }[] {
+  if (mode === 'trails') return [
+    { label: 'Plain lighten', mut: (x) => { x.trails.blend = 'lighten'; x.trails.cleanBackground = false; } }, { label: 'Lighten, clean background', mut: (x) => { x.trails.blend = 'lighten'; x.trails.cleanBackground = true; } },
+    { label: 'Gap filling', mut: (x) => { x.trails.blend = 'gapfill'; } }, { label: 'Comet', mut: (x) => { x.trails.blend = 'comet'; } }, { label: 'Reverse comet', mut: (x) => { x.trails.blend = 'comet-reverse'; } },
+    { label: st.trails.removeStreaks ? 'Without trail removal' : 'With trail removal', mut: (x) => { x.trails.removeStreaks = !st.trails.removeStreaks; } }];
+  if (mode === 'deepsky') return [{ label: 'Trimmed average', mut: (x) => { x.deepsky.method = 'trimmed'; } }, { label: 'Kappa-sigma clipping', mut: (x) => { x.deepsky.method = 'sigma'; } }, { label: 'Plain average', mut: (x) => { x.deepsky.method = 'average'; x.deepsky.weighting = false; } }, { label: 'Weighted average', mut: (x) => { x.deepsky.method = 'average'; x.deepsky.weighting = true; } }];
+  return [{ label: 'Pyramid', mut: (x) => { x.macro.method = 'pyramid'; } }, { label: 'Weighted average', mut: (x) => { x.macro.method = 'weighted'; } }, { label: 'Pyramid without halo suppression', mut: (x) => { x.macro.method = 'pyramid'; x.macro.haloClamp = false; } }];
+}
+
 export function StackPanel() {
   const s = useApp(); const p = s.project!; const st = p.settings; const lights = p.frames.filter((f) => f.kind === 'light'); const accepted = lights.filter((f) => f.flag === 'accepted' && f.status !== 'error').length; const pending = lights.filter((f) => f.status === 'pending').length;
   const running = s.job?.state === 'running'; const pro = p.experience === 'pro'; const unit = MODES[p.mode].unit;
   const auto: Record<string, string[]> = {
-    trails: ['Every exposure is blended with a lighten (maximum) blend.', 'Airplane and satellite trails are found by comparing each exposure with its neighbours, then masked.', 'Exposures much brighter than the rest are left out.'],
-    deepsky: ['The sharpest frame becomes the alignment reference.', 'Stars are matched in every frame; frames are shifted and rotated into place.', 'The brightest and darkest value of every pixel are discarded before averaging, which removes satellite trails and hot pixels.', 'Blurred or clouded frames are left out.'],
-    macro: ['Each slice is aligned to the previous one, correcting drift and focus breathing.', 'Slices are fused with a Laplacian pyramid so every detail comes from its sharpest slice.', 'The border that not every slice covers is cropped.'],
+    trails: ['Every exposure is blended with a lighten (maximum) blend; areas that do not change are averaged, which keeps the sky and foreground clean.', 'Airplane and satellite trails are found by comparing each exposure with its neighbours, then masked.', 'Sky brightness is equalised, and exposures spoiled by stray light are left out.'],
+    deepsky: ['The best-scoring frame becomes the alignment reference.', 'Stars are matched in every frame; frames are shifted and rotated into place.', 'The brightest and darkest value of every pixel are discarded before averaging, which removes satellite trails and hot pixels.', 'Blurred, trailed, clouded and duplicate frames are left out — the library says why for each.'],
+    macro: ['Each slice is aligned to the previous one, correcting drift and focus breathing.', 'Slices are fused with a Laplacian pyramid so every detail comes from its sharpest slice, with halos suppressed.', 'Slices blurred by movement are left out, and the border that not every slice covers is cropped.'],
   };
   const refName = st.deepsky.referenceId ? lights.find((f) => f.id === st.deepsky.referenceId)?.name : undefined;
   return (
     <div className="side-body scroll">
       <LiquidGlassButton variant="primary" size="lg" block disabled={running || accepted < 2 || pending > 0} onClick={s.startStack} tip="Stack the accepted frames" kbd="Ctrl+Enter" data-testid="stack-button"><Sparkles />{pro ? 'Stack' : 'Auto Stack'}</LiquidGlassButton>
       <p className="hint num" style={{ margin: '10px 2px 2px' }}>{lights.length === 0 ? `Import ${unit} to begin.` : pending ? `Reading files: ${lights.length - pending} of ${lights.length} ready.` : `${accepted} of ${lights.length} ${unit} will be used.`}</p>
+      {s.smart && !s.smart.pending && (
+        <div className="smart" data-testid="smart">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}><strong>Recognised as {MODES[p.mode].title}</strong><LiquidGlassButton size="sm" variant="ghost" onClick={() => s.set({ smart: null })}>Dismiss</LiquidGlassButton></div>
+          <ul>{s.smart.reasons.map((r) => <li key={r}>{r}</li>)}</ul>
+          {!p.result && <GlassDropdown label="Not right? Change the type" value={p.mode} onChange={(m) => s.setMode(m)} options={[{ value: 'trails', label: 'Star Trails' }, { value: 'deepsky', label: 'Deep Sky' }, { value: 'macro', label: 'Macro Focus' }]} />}
+        </div>)}
+      {s.smart?.pending && <div className="smart"><strong>Measuring your photographs</strong><span className="hint">The type of photography and any calibration frames are recognised once every file has been read.</span></div>}
       {p.result && (
         <div className="note" style={{ marginTop: 12 }} data-testid="last-stack">
           <div style={{ color: 'var(--ink)', fontWeight: 550 }}>Last stack</div>
           <div className="num">{p.result.summary}. {p.result.width} × {p.result.height} px, {new Date(p.result.createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}.</div>
+          {(p.result.seconds || p.result.integration || p.result.noiseGain) && <div className="num" style={{ marginTop: 4 }}>{[p.result.seconds ? `Took ${hms(p.result.seconds)}` : '', p.result.integration ? `total exposure ${hms(p.result.integration)}` : '', p.result.noiseGain ? `background noise ${p.result.noiseGain.toFixed(1)}× lower than one frame` : ''].filter(Boolean).join(', ')}.</div>}
+          <div style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
+            <LiquidGlassButton size="sm" onClick={() => s.set({ modal: 'report' })} data-testid="open-report"><FileText />Report</LiquidGlassButton>
+            <GlassMenuButton size="sm" disabled={running} tip="Stack the same frames another way and compare side by side" data-testid="compare-method" items={alternatives(p.mode, st).map((a): MenuItem => ({ label: a.label, onSelect: () => void s.stackAlt(a.label, a.mut) }))}><GitCompareArrows />Compare a method</GlassMenuButton>
+          </div>
           {s.job?.state === 'done' && s.job.warnings.length > 0 && <div style={{ color: 'var(--warn)', marginTop: 6 }}>{s.job.warnings.slice(0, 6).map((w, i) => <div key={i}>{w}</div>)}{s.job.warnings.length > 6 && <div>and {s.job.warnings.length - 6} more</div>}</div>}
         </div>)}
       {!pro && (<><div className="section-title">What Auto Stack does</div><ul style={{ paddingLeft: 18, display: 'grid', gap: 6 }} className="hint">{auto[p.mode].map((t) => <li key={t}>{t}</li>)}</ul>
         <p className="hint" style={{ marginTop: 12 }}>Switch to Professional at the top to set every parameter yourself. Your project stays as it is.</p></>)}
       {pro && p.mode === 'trails' && (<>
         <div className="section-title">Blending</div>
-        <GlassDropdown label="Blend mode" value={st.trails.blend} onChange={(v) => s.setStack((x) => { x.trails.blend = v; })} options={[{ value: 'lighten', label: 'Lighten (maximum)' }, { value: 'gapfill', label: 'Lighten with gap filling' }, { value: 'comet', label: 'Comet (fading trails)' }]} />
-        {st.trails.blend === 'comet' && <GlassSlider label="Trail fade per exposure" value={1 - st.trails.cometDecay} min={0.002} max={0.1} step={0.002} defaultValue={0.03} format={(v) => (v * 100).toFixed(1) + '%'} onChange={(v) => s.setStack((x) => { x.trails.cometDecay = 1 - v; }, false)} onStart={() => s.commit('Change stacking settings')} />}
+        <GlassDropdown label="Blend mode" value={st.trails.blend} onChange={(v) => s.setStack((x) => { x.trails.blend = v; })} options={[{ value: 'lighten', label: 'Lighten (maximum)' }, { value: 'gapfill', label: 'Lighten with gap filling' }, { value: 'comet', label: 'Comet (fading trails)' }, { value: 'comet-reverse', label: 'Reverse comet' }]} />
+        {st.trails.blend !== 'comet' && st.trails.blend !== 'comet-reverse' && <GlassToggle label="Clean background" hint="Averages the parts that do not change, so sky and foreground are not built from noise peaks" checked={st.trails.cleanBackground} onChange={(v) => s.setStack((x) => { x.trails.cleanBackground = v; })} />}
+        <GlassToggle label="Equalise sky brightness" hint="Stops one brighter exposure from washing out the whole sky" checked={st.trails.equalize} onChange={(v) => s.setStack((x) => { x.trails.equalize = v; })} />
+        {(st.trails.blend === 'comet' || st.trails.blend === 'comet-reverse') && <GlassSlider label="Trail fade per exposure" value={1 - st.trails.cometDecay} min={0.002} max={0.1} step={0.002} defaultValue={0.03} format={(v) => (v * 100).toFixed(1) + '%'} onChange={(v) => s.setStack((x) => { x.trails.cometDecay = 1 - v; }, false)} onStart={() => s.commit('Change stacking settings')} />}
         <div className="section-title">Airplane and satellite trails</div>
         <GlassToggle label="Detect and remove trails" checked={st.trails.removeStreaks} onChange={(v) => s.setStack((x) => { x.trails.removeStreaks = v; })} />
         <GlassSlider label="Detection threshold" disabled={!st.trails.removeStreaks} value={st.trails.streakSigma} min={3} max={14} step={0.5} defaultValue={6} format={(v) => `${v.toFixed(1)} σ`} onChange={(v) => s.setStack((x) => { x.trails.streakSigma = v; }, false)} onStart={() => s.commit('Change stacking settings')} />
@@ -92,6 +121,7 @@ export function StackPanel() {
         <div className="section-title">Stacking</div>
         <GlassDropdown label="Method" value={st.deepsky.method} onChange={(v) => s.setStack((x) => { x.deepsky.method = v; })} options={[{ value: 'trimmed', label: 'Trimmed average (one pass)' }, { value: 'sigma', label: 'Kappa-sigma clipping (two passes)' }, { value: 'average', label: 'Average (no rejection)' }]} />
         {st.deepsky.method === 'sigma' && <GlassSlider label="Kappa" value={st.deepsky.kappa} min={1.5} max={5} step={0.1} defaultValue={2.5} format={(v) => `${v.toFixed(1)} σ`} onChange={(v) => s.setStack((x) => { x.deepsky.kappa = v; }, false)} onStart={() => s.commit('Change stacking settings')} />}
+        {st.deepsky.method !== 'trimmed' && <GlassToggle label="Weight frames by quality" hint="Sharper, less noisy frames count for more" checked={st.deepsky.weighting} onChange={(v) => s.setStack((x) => { x.deepsky.weighting = v; })} />}
         <GlassToggle label="Match sky background" hint="Offsets each frame to the reference before rejection" checked={st.deepsky.normalize} onChange={(v) => s.setStack((x) => { x.deepsky.normalize = v; })} />
         <div className="section-title">Alignment</div>
         <GlassDropdown label="Transform" value={st.deepsky.transform} onChange={(v) => s.setStack((x) => { x.deepsky.transform = v; })} options={[{ value: 'similarity', label: 'Shift, rotation and scale' }, { value: 'affine', label: 'Affine (adds shear)' }]} />
@@ -104,6 +134,7 @@ export function StackPanel() {
       {pro && p.mode === 'macro' && (<>
         <div className="section-title">Fusion</div>
         <GlassDropdown label="Method" value={st.macro.method} onChange={(v) => s.setStack((x) => { x.macro.method = v; })} options={[{ value: 'pyramid', label: 'Pyramid (maximum detail)' }, { value: 'weighted', label: 'Weighted average (smooth)' }]} />
+        {st.macro.method === 'pyramid' && <GlassToggle label="Suppress halos" hint="Keeps every fused pixel within the range of the source slices" checked={st.macro.haloClamp} onChange={(v) => s.setStack((x) => { x.macro.haloClamp = v; })} />}
         {st.macro.method === 'pyramid' ? <GlassSlider label="Pyramid levels" value={st.macro.levels} min={0} max={8} step={1} defaultValue={0} format={(v) => (v === 0 ? 'Automatic' : String(v))} onChange={(v) => s.setStack((x) => { x.macro.levels = Math.round(v); }, false)} onStart={() => s.commit('Change stacking settings')} />
           : (<><GlassSlider label="Smoothing radius" value={st.macro.radius} min={1} max={16} step={0.5} defaultValue={4} format={(v) => `${v.toFixed(1)} px`} onChange={(v) => s.setStack((x) => { x.macro.radius = v; }, false)} onStart={() => s.commit('Change stacking settings')} />
             <GlassSlider label="Sharpness weighting" value={st.macro.sharpPower} min={1} max={10} step={0.5} defaultValue={4} format={(v) => v.toFixed(1)} onChange={(v) => s.setStack((x) => { x.macro.sharpPower = v; }, false)} onStart={() => s.commit('Change stacking settings')} /></>)}

@@ -143,3 +143,13 @@ for (let i = 0; i < 256; i++) {
   else { BASE[i] = 0x7c00; BASE[i | 256] = 0xfc00; SHIFT[i] = SHIFT[i | 256] = i === 255 ? 13 : 24; }
 }
 export function toHalf(v: number): number { f32[0] = v; const x = u32[0]; const e = (x >> 23) & 0x1ff; return BASE[e] + ((x & 0x007fffff) >> SHIFT[e]); }
+
+/**
+ * Pixel noise of a plane, insensitive to gradients, stars and nebulae: the robust spread of differences between
+ * pixels three apart (far enough that resampling does not correlate them), divided by sqrt(2).
+ */
+export function noiseEstimate(lum: Float32Array, w: number, h: number): number {
+  const step = Math.max(1, Math.floor(Math.sqrt((w * h) / 150000))); const d: number[] = [];
+  for (let y = 0; y < h; y += step) for (let x = 0; x + 3 < w; x += step) d.push(lum[y * w + x + 3] - lum[y * w + x]);
+  return d.length ? robustStats(d).sigma / Math.SQRT2 : 0;
+}

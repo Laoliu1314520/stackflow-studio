@@ -2,7 +2,7 @@
 import { AnimatePresence, LayoutGroup, motion, MotionConfig } from 'motion/react';
 import { useEffect, useState } from 'react';
 import { sf } from './api';
-import { ExportDialog, SettingsDialog, ShortcutsDialog } from './Dialogs';
+import { ExportDialog, ReportDialog, SettingsDialog, ShortcutsDialog } from './Dialogs';
 import { Editor, TopBar } from './Editor';
 import { GlassCard, GlassContextMenu, GlassTooltipLayer, LiquidGlassButton, SPRING } from './glass';
 import { Home } from './Home';
@@ -23,7 +23,7 @@ function useShortcuts(): void {
         if (k === 'enter') { void s.startStack(); return done(); } if (k === 'z' && !e.shiftKey) { if (!typing) { void s.undo(); done(); } return; } if (k === 'y' || (k === 'z' && e.shiftKey)) { if (!typing) { void s.redo(); done(); } return; }
         return;
       }
-      if (e.key === 'Escape') { if (s.modal) return; if (s.job?.state === 'running') { s.cancelStack(); return done(); } if (s.tool !== 'pan') { s.set({ tool: 'pan' }); return done(); } if (s.compare) { s.set({ compare: false }); return done(); } return; }
+      if (e.key === 'Escape') { if (s.modal) return; if (s.job?.state === 'running') { s.cancelStack(); return done(); } if (s.tool !== 'pan') { s.set({ tool: 'pan' }); return done(); } if (s.compare || s.compareAlt) { s.set({ compare: false, compareAlt: false }); return done(); } return; }
       if (typing || s.modal || !ed || e.altKey) return;
       if (e.key === '?') { s.set({ modal: 'shortcuts' }); return done(); }
       if (e.key === 'Tab') { const any = s.panels.left || s.panels.right || s.panels.film; s.set({ panels: { left: !any, right: !any, film: !any } }); return done(); }
@@ -31,7 +31,7 @@ function useShortcuts(): void {
       const sel = s.selectedId; if (k === 'p' && sel) { s.setFlag([sel], 'accepted'); return done(); } if (k === 'x' && sel) { s.setFlag([sel], 'rejected'); return done(); }
       const tools: Record<string, Tool> = { h: 'pan', c: 'crop', m: 'mask', j: 'heal', s: 'clone' }; const hasResult = !!s.project!.result;
       if (tools[k]) { const tool = tools[k]; const ok = tool === 'pan' || (tool === 'crop' ? hasResult && s.showResult : tool === 'mask' ? s.project!.mode === 'trails' : hasResult); if (ok) s.set({ tool }); return done(); }
-      if (k === 'r' && hasResult) { s.set({ showResult: !s.showResult, compare: false }); return done(); } if (k === 'b' && hasResult) { s.set({ compare: !s.compare, showResult: true }); return done(); } if (k === 'i') { s.set({ inspector: !s.inspector }); return done(); }
+      if (k === 'r' && hasResult) { s.set({ showResult: !s.showResult, compare: false }); return done(); } if (k === 'b' && hasResult) { s.set({ compare: !s.compare, compareAlt: false, showResult: true }); return done(); } if (k === 'i') { s.set({ inspector: !s.inspector }); return done(); }
       if (k === 'f') { v?.fit(); return done(); } if (k === '1') { v?.zoomTo(1); return done(); } if (k === '+' || k === '=') { v?.zoomBy(1.5); return done(); } if (k === '-') { v?.zoomBy(1 / 1.5); return done(); }
       if (k === '[') { s.set({ brush: Math.max(6, Math.round(s.brush / 1.2)) }); return done(); } if (k === ']') { s.set({ brush: Math.min(240, Math.round(s.brush * 1.2)) }); return done(); }
     };
@@ -59,7 +59,7 @@ export function App() {
         <div className={`app ${navigator.userAgent.includes('Windows') ? 'win32' : ''}`} onDragOver={(e) => e.preventDefault()} onDrop={(e) => e.preventDefault()}>
           <LayoutGroup><AnimatePresence mode="popLayout" initial={false}>{editor ? <Editor key="editor" /> : <Home key="home" />}</AnimatePresence></LayoutGroup>
           <TopBar />
-          <SettingsDialog /><ExportDialog /><ShortcutsDialog />
+          <SettingsDialog /><ExportDialog /><ShortcutsDialog /><ReportDialog />
           <AnimatePresence>{s.busy && <motion.div className="busy-dock" key="busy" initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={SPRING.hover}><GlassCard raised className="busy"><span className="spin" />{s.busy}</GlassCard></motion.div>}</AnimatePresence>
           <div className="toasts" role="status" aria-live="polite"><AnimatePresence>{s.toasts.map((t) => (
             <motion.div key={t.id} layout className={`toast glass raised ${t.kind}`} initial={{ opacity: 0, y: 16, scale: 0.96 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, scale: 0.96 }} transition={SPRING.panel}>

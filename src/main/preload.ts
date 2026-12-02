@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld('sf', {
   getSettings: () => inv('settings:get'), setSettings: (p: object) => inv('settings:set', p),
   setChrome: (dark: boolean) => inv('window:chrome', dark), showInFolder: (p: string) => inv('shell:show', p), info: () => inv('app:info'),
   ask: (o: object) => inv('dialog:ask', o), setDirty: (d: boolean) => inv('app:dirty', d), closeNow: () => inv('app:close'), onRequestClose: (cb: () => void) => ipcRenderer.on('app:requestClose', () => cb()),
+  autosaveWrite: (id: string, json: string) => inv('autosave:write', id, json), autosaveList: () => inv('autosave:list'), autosaveRead: (id: string) => inv('autosave:read', id), autosaveClear: (id: string) => inv('autosave:clear', id),
+  cacheInfo: () => inv('cache:info'), cacheClear: () => inv('cache:clear'), writeText: (path: string, text: string) => inv('file:writeText', path, text),
   onEngineDown: (cb: () => void) => ipcRenderer.on('engine:down', () => cb()),
   onOpenProject: (cb: (p: string) => void) => ipcRenderer.on('app:openProject', (_e, p) => cb(p)),
 });

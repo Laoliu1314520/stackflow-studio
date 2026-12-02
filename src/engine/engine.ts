@@ -3,22 +3,25 @@
 import { createHash } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createReadStream, createWriteStream, existsSync, statSync } from 'node:fs';
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import { join } from 'node:path';
-import type { Adjustments, ExportOptions, Frame, FrameKind, JobProgress, Mode, Project, Rect, ResultInfo, RetouchStroke, StackSettings, SysInfo, SysStats, ViewInfo } from '../shared/types';
+import type { Adjustments, BackgroundSettings, ExportOptions, Frame, FrameKind, JobProgress, Mode, Project, Rect, ResultInfo, RetouchStroke, StackSettings, SysInfo, SysStats, ViewInfo } from '../shared/types';
+import { fitBackground, removeBackground } from './background';
 import sharp from 'sharp';
 import { adjustParams, applyAdjust, autoStretch, mtf, stretchToMtf } from '../shared/adjust';
 import { encodeSrgbInPlace, watchStream, writeExport } from './exporter';
 import { stackMacro } from './focus';
-import { allocImg, binImg, encodeLut, robustStats, toHalf, type Img } from './image';
+import { allocImg, binImg, encodeLut, luminance, noiseEstimate, robustStats, sharedF32, toHalf, type Img } from './image';
 import { CancelError, stackDeepSky, stackTrails, type FrameRef, type JobCtx, type StackOutput } from './pipelines';
 import { Pool } from './pool';
 import { applyStroke } from './retouch';
 import type { AnalyzeResult, DecodeResult } from './tasks';
 
 export interface EngineOptions { cacheDir: string; workerFile?: string; threads?: number; memoryGb?: number; emit: (event: string, data: any, transfer?: ArrayBuffer[]) => void }
-export interface StackRequest { jobId: string; mode: Mode; frames: Pick<Frame, 'id' | 'path' | 'name' | 'kind' | 'flag' | 'masks' | 'detections'>[]; settings: StackSettings; referenceId?: string }
+export interface StackRequest { jobId: string; mode: Mode; frames: Pick<Frame, 'id' | 'path' | 'name' | 'kind' | 'flag' | 'masks' | 'detections'>[]; settings: StackSettings; referenceId?: string;
+  /** 'alt' stacks into a second slot for comparing methods; the main result and the frame annotations are left alone. */
+  slot?: 'main' | 'alt' }
 
 const TILE = 512;
 interface View { img: Img; levels: Img[]; version: number }
@@ -27,7 +30,8 @@ export class Engine {
   readonly pool: Pool; readonly threads: number; memBytes: number;
   private emit: EngineOptions['emit']; private cacheDir: string;
   private views = new Map<string, View>(); private frameViewOrder: string[] = []; private version = 1;
-  private base: Img | null = null; private result: Img | null = null; private resultInfo: ResultInfo | null = null;
+  private base: Img | null = null; private flat: Img | null = null; private result: Img | null = null; private resultInfo: ResultInfo | null = null; private strokes: RetouchStroke[] = []; private background: BackgroundSettings = { enabled: false, degree: 2 };
+  private alt: Img | null = null;
   private cancelFlag = false; private jobRunning = false;
   private analyzeQueue: { id: string; path: string }[] = []; private analyzing = 0; private removed = new Set<string>();
   private statsTimer: NodeJS.Timeout | null = null; private lastCpu = os.cpus(); private smi: ChildProcess | null = null; private gpu: SysStats['gpu'];
@@ -79,12 +83,15 @@ export class Engine {
   }
   private async analyzeOne(it: { id: string; path: string }): Promise<void> {
     const st = await stat(it.path).catch(() => null); if (!st) throw new Error('File not found');
-    const key = createHash('sha1').update(`${it.path}|${st.size}|${st.mtimeMs}|v2`).digest('hex'); const thumbPath = join(this.cacheDir, 'thumbs', key + '.jpg'), metaPath = join(this.cacheDir, 'thumbs', key + '.json');
+    const key = createHash('sha1').update(`${it.path}|${st.size}|${st.mtimeMs}|v3`).digest('hex'); const thumbPath = join(this.cacheDir, 'thumbs', key + '.jpg'), metaPath = join(this.cacheDir, 'thumbs', key + '.json');
     let r: AnalyzeResult | null = null;
     if (existsSync(thumbPath) && existsSync(metaPath)) { try { r = JSON.parse(await readFile(metaPath, 'utf8')); } catch { r = null; } }
     if (!r) { r = await this.pool.run<AnalyzeResult>('analyze', { path: it.path, thumbPath, thumbSize: 360 }); await writeFile(metaPath, JSON.stringify(r)); }
     if (this.removed.has(it.id)) return;
-    this.emit('frame', { id: it.id, patch: { status: 'ready', meta: r.meta, quality: r.quality, thumb: r.thumb } });
+    // Content fingerprint from the start, middle and end of the file: identical for copies of the same file, whatever their names.
+    const fh = await open(it.path, 'r'); const hash = createHash('sha1').update(String(st.size)); const chunk = Buffer.alloc(131072);
+    try { for (const pos of [0, Math.max(0, Math.floor(st.size / 2) - 65536), Math.max(0, st.size - 131072)]) { const { bytesRead } = await fh.read(chunk, 0, chunk.length, pos); hash.update(chunk.subarray(0, bytesRead)); } } finally { await fh.close(); }
+    this.emit('frame', { id: it.id, patch: { status: 'ready', meta: { ...r.meta, bytes: st.size, digest: hash.digest('hex') }, quality: r.quality, thumb: r.thumb } });
   }
 
   // ---- stacking -------------------------------------------------------------------------------
@@ -109,7 +116,7 @@ export class Engine {
       tick: () => { p.done++; unitsDone++; ticks.push(Date.now()); push(); },
       count: (c) => { p.accepted += c.accepted ?? 0; p.rejected += c.rejected ?? 0; p.airplanes += c.airplanes ?? 0; p.satellites += c.satellites ?? 0; },
       warn: (m) => { if (p.warnings.length < 200) p.warnings.push(m); push(true); },
-      frame: (id, patch) => this.emit('frame', { id, patch }),
+      frame: (id, patch) => { if (req.slot !== 'alt') this.emit('frame', { id, patch }); },
       preview: (img, weight) => { const now = Date.now(); if (now - lastPreview < 1200) return; lastPreview = now; this.emitPreview(img, weight, req.mode === 'deepsky'); },
     };
     p.stageCount = req.mode === 'deepsky' ? (paths('bias').length ? 1 : 0) + (paths('dark').length ? 1 : 0) + (paths('flat').length ? 1 : 0) + (sigmaPass ? 2 : 1) : req.mode === 'trails' ? (paths('dark').length ? 2 : 1) : s.macro.method === 'pyramid' ? 2 : 1;
@@ -120,9 +127,12 @@ export class Engine {
       if (req.mode === 'trails') out = await stackTrails(ctx, { lights, darks: paths('dark'), settings: s.trails, common: s.common, disabledDetections: disabled });
       else if (req.mode === 'deepsky') out = await stackDeepSky(ctx, { lights, darks: paths('dark'), flats: paths('flat'), biases: paths('bias'), settings: s.deepsky, common: s.common, referenceId: req.referenceId });
       else out = await stackMacro(ctx, { lights, settings: s.macro, common: s.common });
-      const info = this.setResult(out.img, { mode: req.mode, frames: out.frames, summary: out.summary });
+      const seconds = (Date.now() - t0) / 1000; const noise = noiseEstimate(luminance(out.img), out.img.w, out.img.h);
+      const extra = { seconds, integration: out.integration || undefined, noiseGain: out.frameNoise && noise > 0 ? out.frameNoise / noise : undefined, dropped: out.dropped?.length ? out.dropped : undefined };
+      let info: ResultInfo;
+      if (req.slot === 'alt') { this.alt = out.img; this.views.delete('alt'); this.version++; info = { width: out.img.w, height: out.img.h, channels: out.img.c, frames: out.frames, mode: req.mode, createdAt: Date.now(), summary: out.summary, ...this.stats(out.img), ...extra }; }
+      else { info = this.setResult(out.img, { mode: req.mode, frames: out.frames, summary: out.summary }, extra); if (out.suggestedCrop) this.emit('suggestCrop', out.suggestedCrop); }
       p.state = 'done'; p.result = info; p.fraction = 1; p.eta = 0; p.stage = 'Finished'; push(true);
-      if (out.suggestedCrop) this.emit('suggestCrop', out.suggestedCrop);
     } catch (e: any) {
       if (e instanceof CancelError || this.cancelFlag) { p.state = 'cancelled'; p.stage = 'Cancelled'; } else { p.state = 'error'; p.error = e?.message ?? String(e); p.stage = 'Failed'; }
       p.eta = undefined; push(true);
@@ -145,21 +155,33 @@ export class Engine {
     const median: number[] = [], mad: number[] = []; for (let k = 0; k < img.c; k++) { const s = robustStats(img.data, img.data.length, k, img.c); median.push(s.median); mad.push(s.mad); } return { median, mad };
   }
 
-  private setResult(img: Img, meta: { mode: Mode; frames: number; summary: string; createdAt?: number }): ResultInfo {
-    this.base = img; this.result = img; this.version++; this.views.delete('result');
-    const st = this.stats(img);
-    this.resultInfo = { width: img.w, height: img.h, channels: img.c, frames: meta.frames, mode: meta.mode, createdAt: meta.createdAt ?? Date.now(), summary: meta.summary, ...st };
-    return this.resultInfo;
+  private setResult(img: Img, meta: { mode: Mode; frames: number; summary: string; createdAt?: number }, extra: Partial<ResultInfo> = {}): ResultInfo {
+    this.base = img; this.flat = null; this.strokes = []; this.alt = null; this.views.delete('alt');
+    this.resultInfo = { width: img.w, height: img.h, channels: img.c, frames: meta.frames, mode: meta.mode, createdAt: meta.createdAt ?? Date.now(), summary: meta.summary, median: [], mad: [], ...extra };
+    this.rebuild(); return this.resultInfo;
   }
+
+  /** stack output -> gradient removal (optional) -> retouch strokes. The stack output itself is never modified. */
+  private rebuild(): RetouchStroke[] {
+    if (!this.base) throw new Error('There is no stacked image yet'); let cur = this.base; const used: RetouchStroke[] = [];
+    if (this.background.enabled) { if (!this.flat) { const model = fitBackground(this.base, this.background.degree); this.flat = model ? removeBackground(this.base, model, sharedF32) : this.base; } cur = this.flat; } else this.flat = null;
+    if (this.strokes.length) { const copy = allocImg(cur.w, cur.h, cur.c); copy.data.set(cur.data); for (const s of this.strokes) { const r = applyStroke(copy, s); used.push({ ...s, dx: r.dx, dy: r.dy }); } cur = copy; }
+    this.result = cur; this.version++; this.views.delete('result'); if (this.resultInfo) Object.assign(this.resultInfo, this.stats(cur)); return used;
+  }
+
+  /** Switches gradient removal on or off (or changes its order). Returns the new image statistics. */
+  setBackground(bg: BackgroundSettings): { version: number; median: number[]; mad: number[] } {
+    if (bg.degree !== this.background.degree || !bg.enabled) this.flat = null; this.background = { ...bg }; this.rebuild(); return { version: this.version, median: this.resultInfo!.median, mad: this.resultInfo!.mad };
+  }
+
+  /** Makes the comparison stack the main result. */
+  promoteAlt(info: ResultInfo): ResultInfo { if (!this.alt) throw new Error('There is no comparison stack'); const img = this.alt; return this.setResult(img, { mode: info.mode, frames: info.frames, summary: info.summary }, { seconds: info.seconds, integration: info.integration, noiseGain: info.noiseGain, dropped: info.dropped }); }
+  dropAlt(): void { this.alt = null; this.views.delete('alt'); }
 
   // ---- retouch --------------------------------------------------------------------------------
   /** Re-applies the stroke list to the untouched stack output. Returns strokes with the offsets that were used. */
   setRetouch(strokes: RetouchStroke[]): { version: number; strokes: RetouchStroke[] } {
-    if (!this.base) throw new Error('There is no stacked image to retouch');
-    const out: RetouchStroke[] = [];
-    if (!strokes.length) this.result = this.base;
-    else { const copy = allocImg(this.base.w, this.base.h, this.base.c); copy.data.set(this.base.data); for (const s of strokes) { const r = applyStroke(copy, s); out.push({ ...s, dx: r.dx, dy: r.dy }); } this.result = copy; }
-    this.version++; this.views.delete('result'); return { version: this.version, strokes: out };
+    if (!this.base) throw new Error('There is no stacked image to retouch'); this.strokes = strokes; const out = this.rebuild(); return { version: this.version, strokes: out };
   }
 
   // ---- viewer ---------------------------------------------------------------------------------
@@ -167,6 +189,7 @@ export class Engine {
     let v = this.views.get(src); if (v) return v;
     let img: Img;
     if (src === 'result') { if (!this.result) throw new Error('No stacked image yet'); img = this.result; }
+    else if (src === 'alt') { if (!this.alt) throw new Error('No comparison stack yet'); img = this.alt; }
     else { if (!path) throw new Error('Unknown image source'); const r = await this.pool.run<DecodeResult>('decode', { path, demosaic: 'quality' }); img = r.img;
       this.frameViewOrder = this.frameViewOrder.filter((s) => s !== src); this.frameViewOrder.push(src); while (this.frameViewOrder.length > 2) this.views.delete(this.frameViewOrder.shift()!); }
     v = { img, levels: [img], version: this.version }; this.views.set(src, v); return v;
@@ -233,18 +256,18 @@ export class Engine {
   async loadProject(path: string): Promise<{ project: Project; resultLoaded: boolean; warning?: string }> {
     let project: Project; try { project = JSON.parse(await readFile(path, 'utf8')); } catch (e: any) { throw new Error(`The project file could not be read (${e?.message ?? e})`); }
     if (project?.version !== 1 || !Array.isArray(project.frames)) throw new Error('This is not a StackFlow Studio project file');
-    this.base = null; this.result = null; this.resultInfo = null; this.views.clear(); this.version++;
+    this.base = null; this.flat = null; this.alt = null; this.result = null; this.resultInfo = null; this.strokes = []; this.background = project.background ?? { enabled: false, degree: 2 }; this.views.clear(); this.version++;
     let resultLoaded = false, warning: string | undefined;
     if (project.result) {
       const dataPath = path + '.data';
       try {
-        const st = await stat(dataPath); const head = Buffer.alloc(16); const fh = await (await import('node:fs/promises')).open(dataPath, 'r'); await fh.read(head, 0, 16, 0); await fh.close();
+        const st = await stat(dataPath); const head = Buffer.alloc(16); const fh = await open(dataPath, 'r'); await fh.read(head, 0, 16, 0); await fh.close();
         const w = head.readUInt32LE(4), h = head.readUInt32LE(8), c = head.readUInt32LE(12);
         if (head.toString('latin1', 0, 4) !== 'SFR1' || st.size !== 16 + w * h * c * 4) throw new Error('image data is incomplete');
         const img = allocImg(w, h, c); const bytes = new Uint8Array(img.data.buffer); let o = 0;
         for await (const chunk of createReadStream(dataPath, { start: 16, highWaterMark: 8 << 20 })) { bytes.set(chunk as Buffer, o); o += (chunk as Buffer).length; }
-        this.setResult(img, { mode: project.result.mode, frames: project.result.frames, summary: project.result.summary, createdAt: project.result.createdAt });
-        if (project.retouch?.length) this.setRetouch(project.retouch); resultLoaded = true; project.result = this.resultInfo;
+        const keepBg = this.background; this.setResult(img, { mode: project.result.mode, frames: project.result.frames, summary: project.result.summary, createdAt: project.result.createdAt }, { seconds: project.result.seconds, integration: project.result.integration, noiseGain: project.result.noiseGain, dropped: project.result.dropped });
+        this.background = keepBg; this.strokes = project.retouch ?? []; this.rebuild(); resultLoaded = true; project.result = this.resultInfo;
       } catch (e: any) { warning = `The stacked image could not be restored (${e?.message ?? e}). Stack again to recreate it.`; project.result = null; }
     }
     return { project, resultLoaded, warning };
@@ -253,7 +276,7 @@ export class Engine {
   /** The current stacked image (after retouching), for export and tests. */
   resultImage(): Img | null { return this.result; }
 
-  resetResult(): void { this.base = null; this.result = null; this.resultInfo = null; this.views.delete('result'); this.version++; }
+  resetResult(): void { this.base = null; this.flat = null; this.alt = null; this.result = null; this.resultInfo = null; this.strokes = []; this.background = { enabled: false, degree: 2 }; this.views.delete('result'); this.views.delete('alt'); this.version++; }
 
   async destroy(): Promise<void> { this.stopStats(); await this.pool.destroy(); }
 }

@@ -27,7 +27,7 @@ export async function saveTiff16(path: string, img: Img): Promise<void> { const 
 
 export interface TrailsSet { dir: string; files: string[]; clean: Img; w: number; h: number; planeFrame: number; satFrame: number; dashFrame: number }
 /** Star-trail frames around a celestial pole, with a blinking airplane in one frame and a satellite in another. */
-export async function makeTrails(dir: string, n = 12, w = 720, h = 480): Promise<TrailsSet> {
+export async function makeTrails(dir: string, n = 12, w = 720, h = 480, opts: { brightFrame?: number; plain?: boolean } = {}): Promise<TrailsSet> {
   mkdirSync(dir, { recursive: true }); const r = rng(7); const stars = Array.from({ length: 140 }, () => ({ rad: 40 + r.f() * 520, ang: r.f() * Math.PI * 2, amp: 0.15 + r.f() ** 2 * 0.8, col: [0.8 + r.f() * 0.2, 0.85 + r.f() * 0.15, 0.8 + r.f() * 0.2] }));
   const cx = w * 0.35, cy = h * 0.2, dth = 0.012; const planeFrame = 4, satFrame = 8, dashFrame = 10; const files: string[] = []; const clean = blank(w, h);
   for (let f = 0; f < n; f++) {
@@ -38,9 +38,10 @@ export async function makeTrails(dir: string, n = 12, w = 720, h = 480): Promise
     for (let y = Math.floor(h * 0.86); y < h; y++) for (let x = 0; x < w; x++) { const i = (y * w + x) * 3; base.data[i] = base.data[i + 1] = base.data[i + 2] = 0.004; } // foreground
     addStar(base, w * 0.7, h * 0.93, 0.5, 3, [1, 0.8, 0.5]); // a lit window
     for (let i = 0; i < clean.data.length; i++) clean.data[i] = Math.max(clean.data[i], base.data[i]);
-    if (f === planeFrame) { addLine(base, 20, 300, 700, 90, 0.7, 1.4, [1, 0.3, 0.3], 14); addLine(base, 22, 306, 702, 96, 0.5, 1.2, [1, 1, 1]); }
-    if (f === satFrame) addLine(base, 500, 10, 640, 330, 0.35, 0.8);
-    if (f === dashFrame && n > dashFrame + 1) addLine(base, 60, 60, 420, 400, 0.6, 1.3, [1, 0.4, 0.3], 16); // a blinking light only: dashes, no steady trail
+    if (f === opts.brightFrame) for (let i = 0; i < base.data.length; i++) base.data[i] += 0.05; // one exposure with a brighter sky (moonrise, passing car)
+    if (!opts.plain && f === planeFrame) { addLine(base, 20, 300, 700, 90, 0.7, 1.4, [1, 0.3, 0.3], 14); addLine(base, 22, 306, 702, 96, 0.5, 1.2, [1, 1, 1]); }
+    if (!opts.plain && f === satFrame) addLine(base, 500, 10, 640, 330, 0.35, 0.8);
+    if (!opts.plain && f === dashFrame && n > dashFrame + 1) addLine(base, 60, 60, 420, 400, 0.6, 1.3, [1, 0.4, 0.3], 16); // a blinking light only: dashes, no steady trail
     addNoise(base, 0.004, r); const p = join(dir, `trail_${String(f).padStart(3, '0')}.tif`); await saveTiff16(p, base); files.push(p);
   }
   return { dir, files, clean, w, h, planeFrame, satFrame, dashFrame };
@@ -48,24 +49,26 @@ export async function makeTrails(dir: string, n = 12, w = 720, h = 480): Promise
 
 export interface DeepSet { dir: string; files: string[]; truth: Img; transforms: { dx: number; dy: number; rot: number }[]; noise: number; w: number; h: number; satFrames: number[]; darks: string[]; flats: string[] }
 /** Deep-sky frames: the same star field and nebula, each frame shifted and rotated, with noise, hot pixels, vignetting and two satellite trails. */
-export async function makeDeepSky(dir: string, n = 10, w = 800, h = 600, format: 'fits' | 'tiff' = 'fits'): Promise<DeepSet> {
+export async function makeDeepSky(dir: string, n = 10, w = 800, h = 600, format: 'fits' | 'tiff' = 'fits', opts: { noisyFrame?: number; gradient?: boolean; blurFrame?: number; cloudFrame?: number; trailFrame?: number } = {}): Promise<DeepSet> {
   mkdirSync(dir, { recursive: true }); const r = rng(21); const noise = 0.012; const cx = (w - 1) / 2, cy = (h - 1) / 2;
   const stars = Array.from({ length: 220 }, () => ({ x: -60 + r.f() * (w + 120), y: -60 + r.f() * (h + 120), amp: 0.04 + r.f() ** 3 * 0.9, sig: 1.3 + r.f() * 0.4 }));
   const hot = Array.from({ length: 40 }, () => ({ x: Math.floor(r.f() * w), y: Math.floor(r.f() * h), v: 0.2 + r.f() * 0.5 }));
   const vig = (x: number, y: number) => 1 - 0.35 * (((x - cx) / cx) ** 2 + ((y - cy) / cy) ** 2) / 2;
-  const scene = (dx: number, dy: number, rot: number): Img => { const im = blank(w, h, 0.05); const c = Math.cos(rot), s = Math.sin(rot);
+  const scene = (dx: number, dy: number, rot: number, f = -1): Img => { const im = blank(w, h, 0.05); const c = Math.cos(rot), s = Math.sin(rot); const wide = f === opts.blurFrame ? 2.2 : 1, dim = f === opts.cloudFrame ? 0.12 : 1, drag = f === opts.trailFrame;
     const tf = (x: number, y: number): [number, number] => [c * (x - cx) - s * (y - cy) + cx + dx, s * (x - cx) + c * (y - cy) + cy + dy];
     const [nx, ny] = tf(w * 0.55, h * 0.5); addStar(im, nx, ny, 0.06, 70, [1, 0.45, 0.5]);
-    for (const st of stars) { const [x, y] = tf(st.x, st.y); addStar(im, x, y, st.amp, st.sig); } return im; };
+    for (const st of stars) { const [x, y] = tf(st.x, st.y); if (drag) addLine(im, x - 5, y - 2, x + 5, y + 2, st.amp * 0.5, st.sig, [1, 1, 1], 0, 'add'); else addStar(im, x, y, (st.amp * dim) / (wide * wide), st.sig * wide); }
+    if (f === opts.cloudFrame) for (let i = 0; i < im.data.length; i++) im.data[i] += 0.03; return im; };
   const truth = scene(0, 0, 0); const transforms: DeepSet['transforms'] = []; const files: string[] = []; const satFrames = [3, 6];
-  const write = async (name: string, im: Img) => { const p = join(dir, name + (format === 'fits' ? '.fits' : '.tif')); if (format === 'fits') await writeFits(p, im); else await saveTiff16(p, im); return p; };
+  const write = async (name: string, im: Img) => { const p = join(dir, name + (format === 'fits' ? '.fits' : '.tif')); if (format === 'fits') await writeFits(p, im, { EXPTIME: 30 }); else await saveTiff16(p, im); return p; };
   for (let f = 0; f < n; f++) {
     const t = f === 0 ? { dx: 0, dy: 0, rot: 0 } : { dx: (r.f() - 0.5) * 30, dy: (r.f() - 0.5) * 30, rot: (r.f() - 0.5) * 0.02 }; transforms.push(t);
-    const im = scene(t.dx, t.dy, t.rot);
+    const im = scene(t.dx, t.dy, t.rot, f);
+    if (opts.gradient) for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const u = x / w, v = y / h, i = (y * w + x) * 3; const g = 0.06 * u + 0.04 * v * v; im.data[i] += g; im.data[i + 1] += g * 0.8; im.data[i + 2] += g * 0.5; } // light-pollution gradient, fixed to the sensor frame
     if (f === satFrames[0]) addLine(im, 40, 80, 760, 420, 0.25, 0.9, [1, 1, 1], 0, 'add'); if (f === satFrames[1]) addLine(im, 100, 560, 620, 30, 0.3, 0.9, [1, 1, 1], 0, 'add');
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = (y * w + x) * 3, v = vig(x, y); for (let k = 0; k < 3; k++) im.data[i + k] *= v; }
     for (const p of hot) { const i = (p.y * w + p.x) * 3; for (let k = 0; k < 3; k++) im.data[i + k] += p.v; }
-    addNoise(im, noise, r); files.push(await write(`light_${String(f).padStart(3, '0')}`, im));
+    addNoise(im, f === opts.noisyFrame ? noise * 3 : noise, r); files.push(await write(`light_${String(f).padStart(3, '0')}`, im));
   }
   const darks: string[] = [], flats: string[] = [];
   for (let f = 0; f < 6; f++) { const d = blank(w, h, 0); for (const p of hot) { const i = (p.y * w + p.x) * 3; for (let k = 0; k < 3; k++) d.data[i + k] += p.v; } addNoise(d, noise * 0.5, r); darks.push(await write(`dark_${f}`, d)); }

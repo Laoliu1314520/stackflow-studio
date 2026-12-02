@@ -5,7 +5,7 @@ import { dirname } from 'node:path';
 import type { FrameMeta, FrameQuality } from '../shared/types';
 import { autoStretch, mtf, stretchToMtf } from '../shared/adjust';
 import { decodeImage, decodePreview } from './decode';
-import { binImg, binPlane, encodeLut, luminance, maxPoolPlane, robustStats, type Img } from './image';
+import { binImg, binPlane, encodeLut, luminance, maxPoolPlane, noiseEstimate, robustStats, type Img } from './image';
 import { kernels } from './kernels';
 import { detectStars, type StarField } from './stars';
 
@@ -37,7 +37,12 @@ async function analyze(a: AnalyzeArgs): Promise<TaskResult<AnalyzeResult>> {
   // Sharpness: mean of the strongest 2% of the focus measure (robust to large out-of-focus areas).
   const smlBuf = new Float32Array(img.w * img.h); kernels.sml({ src: lum, dst: smlBuf, w: img.w, h: img.h }, 0, img.h);
   const sorted = smlBuf.slice().sort(); const top = Math.max(1, Math.floor(sorted.length * 0.02)); let acc = 0; for (let i = sorted.length - top; i < sorted.length; i++) acc += sorted[i];
-  const quality: FrameQuality = { stars: field.stars.length, fwhm: fw.length ? fw[fw.length >> 1] * scale : undefined, background: field.background, noise: field.noise, sharpness: acc / top };
+  // Clipping and star shape complete the per-frame measurements; judging them against the
+  // rest of the project happens in shared/assess.ts.
+  let clip = 0; for (let i = 0, n = img.w * img.h; i < n; i++) if (img.data[i * 3] >= 0.98 || img.data[i * 3 + 1] >= 0.98 || img.data[i * 3 + 2] >= 0.98) clip++;
+  const round = field.stars.filter((s) => s.peak < 0.9); const ecc = round.map((s) => s.ecc).sort((p, q) => p - q); let cs = 0, sn = 0, en = 0; for (const s of round) { if (s.ecc > 0.45) { cs += Math.cos(2 * s.theta); sn += Math.sin(2 * s.theta); en++; } }
+  const quality: FrameQuality = { stars: field.stars.length, fwhm: fw.length ? fw[fw.length >> 1] * scale : undefined, background: field.background, noise: field.noise, sharpness: acc / top,
+    clipped: clip / (img.w * img.h), eccentricity: ecc.length >= 5 ? ecc[ecc.length >> 1] : undefined, elongCoherence: en >= 5 ? Math.hypot(cs, sn) / en : undefined };
   return { value: { meta, quality, thumb: a.thumbPath } };
 }
 
@@ -52,7 +57,7 @@ export interface DecodeArgs {
   stats?: boolean;
 }
 export interface Proxy { data: Float32Array; w: number; h: number; f: number }
-export interface DecodeResult { img: Img; meta: FrameMeta; streakProxy?: Proxy; alignProxy?: Proxy; field?: StarField; median?: number[]; sigma?: number[]; lumMedian?: number; lumSigma?: number }
+export interface DecodeResult { img: Img; meta: FrameMeta; streakProxy?: Proxy; alignProxy?: Proxy; field?: StarField; median?: number[]; sigma?: number[]; lumMedian?: number; lumSigma?: number; /** pixel noise of the luminance, free of gradients and stars */ noise?: number }
 
 async function decode(a: DecodeArgs): Promise<TaskResult<DecodeResult>> {
   const { img, meta } = await decodeImage(a.path, { demosaic: a.demosaic });
@@ -72,7 +77,7 @@ async function decode(a: DecodeArgs): Promise<TaskResult<DecodeResult>> {
       res.field = field;
     }
     if (a.stats) {
-      const st = robustStats(lum); res.lumMedian = st.median; res.lumSigma = st.sigma; res.median = []; res.sigma = [];
+      const st = robustStats(lum); res.lumMedian = st.median; res.lumSigma = st.sigma; res.noise = noiseEstimate(lum, img.w, img.h); res.median = []; res.sigma = [];
       for (let k = 0; k < img.c; k++) { const s = robustStats(img.data, img.data.length, k, img.c); res.median.push(s.median); res.sigma.push(s.sigma); }
     }
   }

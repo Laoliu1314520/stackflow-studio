@@ -58,24 +58,29 @@ export function makeSampler(src: Float32Array, sw: number, sh: number, c: number
 
 type K = (a: any, y0: number, y1: number) => any;
 
-/** Accumulate a frame that needs no geometric transform (star trails, calibration masters, pyramid base). */
+/**
+ * Accumulate a frame that needs no geometric transform (star trails, calibration masters, pyramid base).
+ * `offset` equalises the frame's sky level; `mean` and `cnt` keep a per-pixel sum and sample count for the clean-background blend.
+ */
 const accum: K = (a, y0, y1) => {
   const src: Float32Array = a.src, acc: Float32Array = a.acc; const w: number = a.w, h: number = a.h, c: number = a.c;
   const mask: Uint8Array | undefined = a.mask; const mw: number = a.mw, mh: number = a.mh; const mode: string = a.mode;
   if (mode === 'sum') { for (let i = y0 * w * c, e = y1 * w * c; i < e; i++) acc[i] += src[i]; return; }
-  const decay: number = a.decay ?? 1, thr: number = a.thr ?? 0, soft: number = a.soft ?? 1;
+  if (mode === 'minmax') { const mn: Float32Array = a.mn; for (let i = y0 * w * c, e = y1 * w * c; i < e; i++) { const v = src[i]; if (v > acc[i]) acc[i] = v; if (v < mn[i]) mn[i] = v; } return; }
+  const decay: number = a.decay ?? 1, thr: number = a.thr ?? 0, soft: number = a.soft ?? 1; const off: number[] = a.offset ?? ZERO; const mean: Float32Array | undefined = a.mean; const cnt: Float32Array | undefined = a.cnt;
   for (let y = y0; y < y1; y++) {
     const mrow = mask ? Math.min(mh - 1, Math.floor((y * mh) / h)) * mw : 0;
     const yu = (y > 0 ? y - 1 : y) * w, yd = (y < h - 1 ? y + 1 : y) * w, yc = y * w;
     for (let x = 0; x < w; x++) {
       const i = (yc + x) * c;
       const masked = mask !== undefined && mask[mrow + Math.min(mw - 1, Math.floor((x * mw) / w))] !== 0;
+      if (mean && !masked) { cnt![yc + x] += 1; for (let k = 0; k < c; k++) { const v = src[i + k] + off[k]; mean[i + k] += v > 0 ? v : 0; } } // masked samples are simply not part of the average
       if (mode === 'comet') {
-        for (let k = 0; k < c; k++) { const d = acc[i + k] * decay; const v = src[i + k]; acc[i + k] = !masked && v > d ? v : d; }
+        for (let k = 0; k < c; k++) { const d = acc[i + k] * decay; let v = src[i + k] + off[k]; if (v < 0) v = 0; acc[i + k] = !masked && v > d ? v : d; }
       } else if (masked) {
         continue;
       } else if (mode === 'max') {
-        for (let k = 0; k < c; k++) { const v = src[i + k]; if (v > acc[i + k]) acc[i + k] = v; }
+        for (let k = 0; k < c; k++) { const v = src[i + k] + off[k]; if (v > acc[i + k]) acc[i + k] = v; }
       } else { // gapfill: widen bright (star) pixels by one pixel so short gaps between exposures close
         const xl = x > 0 ? x - 1 : x, xr = x < w - 1 ? x + 1 : x; let lumG = 0;
         for (let k = 0; k < c; k++) {
@@ -83,14 +88,15 @@ const accum: K = (a, y0, y1) => {
           v = src[(yu + xl) * c + k]; if (v > g) g = v; v = src[(yu + x) * c + k]; if (v > g) g = v; v = src[(yu + xr) * c + k]; if (v > g) g = v;
           v = src[(yc + xl) * c + k]; if (v > g) g = v; v = src[(yc + xr) * c + k]; if (v > g) g = v;
           v = src[(yd + xl) * c + k]; if (v > g) g = v; v = src[(yd + x) * c + k]; if (v > g) g = v; v = src[(yd + xr) * c + k]; if (v > g) g = v;
-          G[k] = g; lumG += g * (c === 1 ? 1 : k === 0 ? 0.2126 : k === 1 ? 0.7152 : 0.0722);
+          G[k] = g + off[k]; lumG += G[k] * (c === 1 ? 1 : k === 0 ? 0.2126 : k === 1 ? 0.7152 : 0.0722);
         }
         let m = (lumG - thr) / soft; m = m < 0 ? 0 : m > 1 ? 1 : m;
-        for (let k = 0; k < c; k++) { const s = src[i + k]; const v = s + (G[k] - s) * m; if (v > acc[i + k]) acc[i + k] = v; }
+        for (let k = 0; k < c; k++) { const s0 = src[i + k] + off[k]; const v = s0 + (G[k] - s0) * m; if (v > acc[i + k]) acc[i + k] = v; }
       }
     }
   }
 };
+const ZERO = [0, 0, 0, 0];
 const G = new Float32Array(4);
 
 /** Resample a frame into the reference geometry and accumulate statistics, or accumulate with rejection. */
@@ -98,17 +104,17 @@ const warpAccum: K = (a, y0, y1) => {
   const c: number = a.c, w: number = a.w; const m: Mat = a.m; const gain: number[] = a.gain, offset: number[] = a.offset;
   const identity = m[0] === 1 && m[1] === 0 && m[2] === 0 && m[3] === 0 && m[4] === 1 && m[5] === 0 && a.sw === w;
   const sample = makeSampler(a.src, a.sw, a.sh, c, a.interp); const src: Float32Array = a.src; const px = new Float32Array(c);
-  const sum: Float32Array = a.sum; let rejected = 0;
+  const sum: Float32Array = a.sum; let rejected = 0; const wt: number = a.weight ?? 1; // frame weight: 1 unless quality weighting is on
   if (a.mode === 'stats') {
     const sumsq: Float32Array = a.sumsq, mx: Float32Array = a.mx, mn: Float32Array = a.mn, cnt: Float32Array = a.cnt;
     for (let y = y0; y < y1; y++) for (let x = 0; x < w; x++) {
       const p = y * w + x, i = p * c;
       if (identity) { for (let k = 0; k < c; k++) px[k] = src[i + k]; }
       else if (!sample(m[0] * x + m[1] * y + m[2], m[3] * x + m[4] * y + m[5], px)) continue;
-      cnt[p] += 1;
+      cnt[p] += wt;
       for (let k = 0; k < c; k++) {
         const v = px[k] * gain[k] + offset[k];
-        sum[i + k] += v; sumsq[i + k] += v * v; if (v > mx[i + k]) mx[i + k] = v; if (v < mn[i + k]) mn[i + k] = v;
+        sum[i + k] += v * wt; sumsq[i + k] += v * v * wt; if (v > mx[i + k]) mx[i + k] = v; if (v < mn[i + k]) mn[i + k] = v;
       }
     }
     return 0;
@@ -124,7 +130,7 @@ const warpAccum: K = (a, y0, y1) => {
       let high = false;
       for (let k = 0; k < c; k++) {
         const v = px[k] * gain[k] + offset[k]; const d = v - mean[i + k]; const lim = kappa * std[i + k];
-        if (d > lim) { rejected++; if (d > 2 * lim) high = true; } else if (d < -lim) { rejected++; } else { sum[i + k] += v; cnt2[i + k] += 1; }
+        if (d > lim) { rejected++; if (d > 2 * lim) high = true; } else if (d < -lim) { rejected++; } else { sum[i + k] += v * wt; cnt2[i + k] += wt; }
       }
       if (high && rej) { const j = rrow + Math.min(rw - 1, Math.floor((x * rw) / w)); if (rej[j] < 65535) rej[j]++; }
     }
@@ -239,6 +245,15 @@ const calib: K = (a, y0, y1) => {
 const finalize: K = (a, y0, y1) => {
   const w: number = a.w, c: number = a.c; const op: string = a.op;
   if (op === 'scale') { const acc: Float32Array = a.acc, s: number = a.s; for (let i = y0 * w * c, e = y1 * w * c; i < e; i++) acc[i] *= s; return; }
+  if (op === 'cleanmax') { // star trails: average where the scene is static, maximum where something bright passed through
+    const acc: Float32Array = a.acc, mean: Float32Array = a.mean, cnt: Float32Array = a.cnt; const lo: number = a.lo, hi: number = a.hi;
+    for (let p = y0 * w, e = y1 * w; p < e; p++) { const i = p * c; let d = 0; const n = cnt[p]; if (n < 1) continue; // masked in every frame: nothing to average
+      for (let k = 0; k < c; k++) { mean[i + k] /= n; d += (acc[i + k] - mean[i + k]) * (c === 1 ? 1 : k === 0 ? 0.2126 : k === 1 ? 0.7152 : 0.0722); }
+      let t = (d - lo) / (hi - lo); t = t < 0 ? 0 : t > 1 ? 1 : t; t = t * t * (3 - 2 * t);
+      for (let k = 0; k < c; k++) acc[i + k] = mean[i + k] + (acc[i + k] - mean[i + k]) * t; }
+    return;
+  }
+  if (op === 'clamp') { const acc: Float32Array = a.acc, mx: Float32Array = a.mx, mn: Float32Array = a.mn; let n = 0; for (let i = y0 * w * c, e = y1 * w * c; i < e; i++) { const v = acc[i]; if (v > mx[i]) { acc[i] = mx[i]; n++; } else if (v < mn[i]) { acc[i] = mn[i]; n++; } } return n; }
   if (op === 'weighted') { const accC: Float32Array = a.accC, accW: Float32Array = a.accW;
     for (let p = y0 * w, e = y1 * w; p < e; p++) { const inv = accW[p] > 0 ? 1 / accW[p] : 0; const i = p * c; for (let k = 0; k < c; k++) accC[i + k] *= inv; } return; }
   const sum: Float32Array = a.sum, cnt: Float32Array = a.cnt;

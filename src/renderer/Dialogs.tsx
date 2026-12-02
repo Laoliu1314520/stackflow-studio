@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import type { ExportOptions } from '../shared/types';
 import { sf } from './api';
 import { AnimatedSegmentedControl, GlassDropdown, GlassModal, GlassSlider, GlassToggle, LiquidGlassButton } from './glass';
-import { useApp } from './store';
+import { assess, hms, MODES, useApp } from './store';
 
 export const SHORTCUTS: [string, string][] = [
   ['Import photographs', 'Ctrl+I'], ['Open project', 'Ctrl+O'], ['Save project / Save as', 'Ctrl+S / Ctrl+Shift+S'], ['Export image', 'Ctrl+E'], ['Stack', 'Ctrl+Enter'], ['Cancel stacking, close dialog, leave tool', 'Esc'],
@@ -13,7 +13,8 @@ export const SHORTCUTS: [string, string][] = [
 
 export function SettingsDialog() {
   const s = useApp(); const st = s.settings; const open = s.modal === 'settings'; const [threads, setThreads] = useState(st.threads); const [mem, setMem] = useState(st.memoryGb);
-  useEffect(() => { if (open) { setThreads(st.threads); setMem(st.memoryGb); } }, [open]);
+  const [cache, setCache] = useState<{ bytes: number; files: number; path: string } | null>(null);
+  useEffect(() => { if (open) { setThreads(st.threads); setMem(st.memoryGb); setCache(null); void sf.cacheInfo().then(setCache); } }, [open]);
   const cores = navigator.hardwareConcurrency || 8; const ramGb = s.sys ? Math.round(s.sys.ramTotal / 2 ** 30) : 16; const perfChanged = threads !== st.threads || mem !== st.memoryGb; const running = s.job?.state === 'running';
   const applyPerf = async () => { await s.setSettings({ threads, memoryGb: mem }); await sf.restartEngine(); };
   return (
@@ -33,6 +34,8 @@ export function SettingsDialog() {
         <div>Display GPU: {s.displayGpu || 'unknown'}.</div>
         <div style={{ marginTop: 6 }}>GPU selection is not available: {s.sys?.compute.gpuNote ?? 'stacking runs on the CPU in this version.'}</div>
       </div>
+      <div className="section-title">Disk cache</div>
+      <div className="row"><div><div className="name num">{cache ? `${(cache.bytes / 2 ** 20).toFixed(1)} MB in ${cache.files} files` : 'Measuring'}</div><div className="hint">Thumbnails and measurements of imported frames. They are recreated when needed; your photographs and projects are not touched.</div></div><LiquidGlassButton size="sm" disabled={!cache || running} onClick={async () => { const r = await sf.cacheClear(); setCache({ ...cache!, ...r }); s.toast('success', 'Thumbnail cache cleared.'); }}>Clear</LiquidGlassButton></div>
       <div className="section-title">Keyboard</div>
       <LiquidGlassButton size="sm" onClick={() => s.set({ modal: 'shortcuts' })}>Show keyboard shortcuts</LiquidGlassButton>
     </GlassModal>
@@ -59,6 +62,34 @@ export function ExportDialog() {
       <GlassToggle label="Apply tone adjustments" hint={linear ? 'Linear formats always contain the unadjusted stack data.' : 'Exposure, stretch, contrast and colour as shown on screen.'} checked={adj && !linear} disabled={linear} onChange={setAdj} />
       <GlassToggle label="Apply crop" hint={p.crop ? undefined : 'No crop is set.'} checked={crop && !!p.crop} disabled={!p.crop} onChange={setCrop} />
       <div className="note num" style={{ marginTop: 8 }}>Output size: {Math.round(w)} × {Math.round(h)} pixels.</div>
+    </GlassModal>
+  );
+}
+
+/** Processing report: what was stacked, how, what was left out and why. Can be saved as a Markdown file. */
+export function ReportDialog() {
+  const s = useApp(); const p = s.project; const open = s.modal === 'report'; const r = p?.result;
+  if (!p || !r) return <GlassModal open={open} title="Processing report" onClose={() => s.set({ modal: null })}><p className="hint">There is no stack to report on yet.</p></GlassModal>;
+  const a = assess(p); const lights = p.frames.filter((f) => f.kind === 'light'); const rejected = lights.filter((f) => f.flag === 'rejected'); const flagged = lights.filter((f) => f.flag === 'accepted' && (a.get(f.id)?.issues.length || f.detections?.length || f.masks?.length));
+  const cal = (['dark', 'flat', 'bias'] as const).map((k) => `${p.frames.filter((f) => f.kind === k).length} ${k}`).filter((x) => !x.startsWith('0'));
+  return (
+    <GlassModal open={open} title="Processing report" onClose={() => s.set({ modal: null })} width={720} footer={<><LiquidGlassButton onClick={() => s.set({ modal: null })}>Close</LiquidGlassButton><LiquidGlassButton variant="primary" onClick={s.saveReport} data-testid="save-report">Save report…</LiquidGlassButton></>}>
+      <div className="report" data-testid="report">
+        <section><h3>{p.name}</h3><ul className="num">
+          <li>{r.summary}.</li><li>{MODES[p.mode].title}, {p.experience === 'beginner' ? 'automatic settings' : 'professional settings'}. {r.width} × {r.height} pixels.</li>
+          {r.seconds !== undefined && <li>Processing time {hms(r.seconds)}.</li>}{r.integration ? <li>Total exposure of the frames used: {hms(r.integration)}.</li> : null}
+          {r.noiseGain ? <li>Measured background noise is {r.noiseGain.toFixed(1)} times lower than in a typical single frame{p.mode === 'deepsky' ? ` (ideal for ${r.frames} equal frames: ${Math.sqrt(r.frames).toFixed(1)})` : ''}.</li> : null}
+          {cal.length > 0 && <li>Calibration frames: {cal.join(', ')}.</li>}{p.background?.enabled && <li>Sky gradient removed.</li>}
+        </ul></section>
+        <section><h3>Frames</h3><p className="hint num">{lights.length - rejected.length} used and {rejected.length} rejected, of {lights.length}.</p>
+          {rejected.length + flagged.length > 0 && <table><thead><tr><th>Frame</th><th>Score</th><th>Status</th><th>Why</th></tr></thead><tbody>
+            {[...rejected, ...flagged].slice(0, 200).map((f) => <tr key={f.id}><td>{f.name}</td><td className="num">{a.get(f.id)?.score ?? ''}</td><td>{f.flag === 'rejected' ? (f.autoReason ? 'Rejected automatically' : 'Rejected by you') : 'Used'}</td>
+              <td>{[f.autoReason, ...(a.get(f.id)?.issues.map((i) => i.text) ?? []), ...(f.detections ?? []).map((d) => `${d.kind === 'airplane' ? 'Airplane' : 'Satellite'} trail ${d.enabled ? 'removed' : 'kept'}`), f.masks?.length ? 'Painted mask' : ''].filter((x, i, arr) => x && arr.indexOf(x) === i).join('; ')}</td></tr>)}
+          </tbody></table>}</section>
+        {r.dropped?.length ? <section><h3>Left out during stacking</h3><ul>{r.dropped.map((d) => <li key={d.name}>{d.name}: {d.reason}</li>)}</ul></section> : null}
+        {s.job?.state === 'done' && s.job.warnings.length > 0 && <section><h3>Warnings</h3><ul>{s.job.warnings.slice(0, 50).map((w, i) => <li key={i}>{w}</li>)}</ul></section>}
+        <p className="hint">Source photographs were only read. Adjustments, crop and retouching are stored in the project and do not alter the stacked data.</p>
+      </div>
     </GlassModal>
   );
 }

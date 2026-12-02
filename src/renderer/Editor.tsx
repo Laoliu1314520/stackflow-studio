@@ -1,12 +1,12 @@
 // Editing workspace: library (left), viewer (centre), controls (right), filmstrip (bottom), floating toolbar, processing panel.
 import { AnimatePresence, motion } from 'motion/react';
-import { Bandage, Check, Columns2, Crop, Download, FolderOpen, Hand, Home as HomeIcon, ImagePlus, Maximize, Minus, PanelBottom, PanelLeft, PanelRight, Pipette, Plane, Plus, Redo2, RotateCcw, Satellite, Save, Settings as Cog, SquareDashedMousePointer, Stamp, Undo2, X } from 'lucide-react';
+import { Bandage, Check, Columns2, Crop, Download, FolderOpen, Hand, Home as HomeIcon, ImagePlus, Maximize, Minus, PanelBottom, PanelLeft, PanelRight, Pipette, Plane, Plus, Redo2, RotateCcw, Satellite, Save, Settings as Cog, Sparkles, SquareDashedMousePointer, Stamp, Undo2, X } from 'lucide-react';
 import { memo, useMemo, useState } from 'react';
-import type { Frame, FrameKind } from '../shared/types';
+import type { Frame, FrameAssessment, FrameKind } from '../shared/types';
 import { mediaUrl, sf } from './api';
-import { AnimatedSegmentedControl, FloatingToolbar, GlassCard, GlassMenuButton, GlassProgressBar, GlassSidebar, GlassSlider, LiquidGlassButton, SPRING, useContextMenu, useVirtual, type MenuItem } from './glass';
+import { AnimatedSegmentedControl, FloatingToolbar, GlassCard, GlassMenuButton, GlassPopover, GlassProgressBar, GlassSidebar, GlassSlider, LiquidGlassButton, SPRING, useContextMenu, useVirtual, type MenuItem } from './glass';
 import { AdjustPanel, ArtifactsPanel, StackPanel } from './Panels';
-import { MODES, scores, useApp, type Tool } from './store';
+import { assess, MODES, scores, useApp, type Tool } from './store';
 import { Viewer, viewerRef } from './Viewer';
 
 export const BrandMark = () => (
@@ -27,13 +27,29 @@ function frameMenu(f: Frame): MenuItem[] {
   ];
 }
 
-function detail(f: Frame, mode: string): string {
-  if (f.status === 'error') return f.error ?? 'Could not be read'; if (f.status === 'pending') return 'Reading'; if (f.autoReason) return f.autoReason; const q = f.quality; if (!q) return '';
+function detail(f: Frame, mode: string, a?: FrameAssessment): string {
+  if (f.status === 'error') return f.error ?? 'Could not be read'; if (f.status === 'pending') return 'Reading'; if (f.autoReason) return f.autoReason; if (a?.issues.length) return a.issues[0].text; const q = f.quality; if (!q) return '';
   if (mode === 'macro') return f.meta ? `${f.meta.width} × ${f.meta.height}` : ''; return mode === 'deepsky' && q.fwhm ? `Star width ${q.fwhm.toFixed(1)} px` : `${q.stars ?? 0} stars`;
 }
 
+/** Why a frame has its score: the reasons in words, then the measurements behind them. */
+function ScoreDetails({ f, a }: { f: Frame; a?: FrameAssessment }) {
+  const q = f.quality; const rows: [string, string][] = []; if (q) { if (q.stars !== undefined) rows.push(['Stars found', String(q.stars)]); if (q.fwhm) rows.push(['Star width', `${q.fwhm.toFixed(1)} px`]); if (q.eccentricity !== undefined) rows.push(['Star elongation', q.eccentricity.toFixed(2)]);
+    if (q.background !== undefined) rows.push(['Sky brightness', `${(q.background * 100).toFixed(1)}%`]); if (q.noise !== undefined) rows.push(['Noise', `${(q.noise * 100).toFixed(2)}%`]); if (q.clipped !== undefined) rows.push(['Clipped pixels', `${(q.clipped * 100).toFixed(1)}%`]); if (q.sharpness !== undefined) rows.push(['Detail contrast', q.sharpness.toFixed(3)]); }
+  const m = f.meta; const cap = m ? [m.camera, m.focal ? `${Math.round(m.focal)} mm` : '', m.aperture ? `f/${m.aperture.toFixed(1)}` : '', m.exposure ? (m.exposure >= 1 ? `${m.exposure.toFixed(0)} s` : `1/${Math.round(1 / m.exposure)} s`) : '', m.iso ? `ISO ${m.iso}` : ''].filter(Boolean).join(', ') : '';
+  return (
+    <div style={{ padding: '10px 12px', display: 'grid', gap: 8 }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 10 }}><strong style={{ fontSize: 13.5, overflow: 'hidden', textOverflow: 'ellipsis' }}>{f.name}</strong>{a && <span className="pill accent num">Score {a.score}</span>}</div>
+      {f.autoReason && <div className="hint" style={{ color: 'var(--warn)' }}>Rejected automatically: {f.autoReason}. Press P to use it anyway.</div>}
+      {a?.issues.length ? <ul style={{ paddingLeft: 16, display: 'grid', gap: 4 }} className="hint">{a.issues.map((i) => <li key={i.code} style={{ color: i.severity === 'reject' ? 'var(--err)' : 'var(--warn)' }}>{i.text}</li>)}</ul> : <div className="hint">No problems found in this frame.</div>}
+      {rows.length > 0 && <div className="kbd-list num" style={{ fontSize: 12.5, gap: '3px 16px' }}>{rows.map(([k, v]) => [<span key={k} className="muted">{k}</span>, <span key={k + 'v'} style={{ justifySelf: 'end' }}>{v}</span>])}</div>}
+      {m && <div className="hint num">{m.format}, {m.width} × {m.height}{m.bitDepth ? `, ${m.bitDepth}-bit` : ''}{cap ? `. ${cap}` : ''}</div>}
+    </div>
+  );
+}
+
 function Library() {
-  const s = useApp(); const p = s.project!; const ctx = useContextMenu(); const sc = useMemo(() => scores(p), [p.frames, p.mode]);
+  const s = useApp(); const p = s.project!; const ctx = useContextMenu(); const sc = useMemo(() => scores(p), [p.frames, p.mode]); const as = assess(p); const [pop, setPop] = useState<{ id: string; rect: DOMRect } | null>(null); const popFrame = pop ? p.frames.find((f) => f.id === pop.id) : null;
   const lights = p.frames.filter((f) => f.kind === 'light'); const list = lights.filter((f) => s.filter === 'all' || f.flag === s.filter); const v = useVirtual(list.length, 56);
   const rej = lights.filter((f) => f.flag === 'rejected').length;
   return (
@@ -48,12 +64,13 @@ function Library() {
             <div key={f.id} role="option" aria-selected={f.id === s.selectedId} tabIndex={0} className={`lib-row${f.flag === 'rejected' ? ' rejected' : ''}`} style={{ top: (v.start + i) * 56 }}
               onClick={() => { s.select(f.id); if (!p.result) s.set({ showResult: false }); }} onDoubleClick={() => s.set({ showResult: false, compare: false })} onContextMenu={(e) => ctx(e, frameMenu(f))}>
               <div className="lib-thumb"><Thumb path={f.thumb} /></div>
-              <div className="lib-meta"><div className="n">{f.name}</div><div className="d" style={f.status === 'error' ? { color: 'var(--err)' } : f.autoReason ? { color: 'var(--warn)' } : undefined} title={detail(f, p.mode)}>{detail(f, p.mode)}</div></div>
-              {sc.has(f.id) && <span className="pill num" title="Quality score, relative to the best frame">{sc.get(f.id)}</span>}
+              <div className="lib-meta"><div className="n">{f.name}</div><div className="d" style={f.status === 'error' || as.get(f.id)?.issues.some((i) => i.severity === 'reject') ? { color: 'var(--err)' } : f.autoReason || as.get(f.id)?.issues.length ? { color: 'var(--warn)' } : undefined} title={detail(f, p.mode, as.get(f.id))}>{detail(f, p.mode, as.get(f.id))}</div></div>
+              {sc.has(f.id) && <button className={`pill num${as.get(f.id)?.issues.some((i) => i.severity === 'reject') ? ' err' : as.get(f.id)?.issues.length ? ' warn' : ''}`} title="Why this score?" aria-label={`Score ${sc.get(f.id)}: show the reasons`} onClick={(e) => { e.stopPropagation(); setPop({ id: f.id, rect: e.currentTarget.getBoundingClientRect() }); }}>{sc.get(f.id)}</button>}
               <button className="flag" aria-label={f.flag === 'accepted' ? 'Reject frame' : 'Restore frame'} onClick={(e) => { e.stopPropagation(); s.setFlag([f.id], f.flag === 'accepted' ? 'rejected' : 'accepted'); }}>{f.flag === 'accepted' ? <X /> : <RotateCcw />}</button>
             </div>))}
         </div>
       </div>
+      <AnimatePresence>{pop && popFrame && <GlassPopover anchor={pop.rect} onClose={() => setPop(null)}><ScoreDetails f={popFrame} a={as.get(popFrame.id)} /></GlassPopover>}</AnimatePresence>
     </GlassSidebar>
   );
 }
@@ -97,7 +114,7 @@ function Toolbar() {
       <LiquidGlassButton size="sm" icon variant="ghost" tip="Fit to window" kbd="F" onClick={() => v()?.fit()}><Maximize /></LiquidGlassButton>
       <LiquidGlassButton size="sm" variant="ghost" tip="Actual pixels" kbd="1" onClick={() => v()?.zoomTo(1)}>1:1</LiquidGlassButton>
       <span className="sep" />
-      <LiquidGlassButton size="sm" icon variant="ghost" active={s.compare} disabled={!hasResult} tip="Compare a single frame with the result" kbd="B" onClick={() => s.set({ compare: !s.compare, showResult: true })}><Columns2 /></LiquidGlassButton>
+      <LiquidGlassButton size="sm" icon variant="ghost" active={s.compare} disabled={!hasResult} tip="Compare a single frame with the result" kbd="B" onClick={() => s.set({ compare: !s.compare, compareAlt: false, showResult: true })}><Columns2 /></LiquidGlassButton>
       <LiquidGlassButton size="sm" icon variant="ghost" active={s.inspector} tip="Pixel inspector" kbd="I" onClick={() => s.set({ inspector: !s.inspector })}><Pipette /></LiquidGlassButton>
       <span className="sep" />
       <LiquidGlassButton size="sm" icon variant="ghost" disabled={!s.undoStack.length} tip={s.undoStack.length ? `Undo ${s.undoStack[s.undoStack.length - 1].label.toLowerCase()}` : 'Nothing to undo'} kbd="Ctrl+Z" onClick={s.undo}><Undo2 /></LiquidGlassButton>
@@ -144,7 +161,7 @@ export function TopBar() {
         <span className="pill accent">{MODES[p.mode].title}</span>{s.dirty && <span className="pill" title="There are unsaved changes">Edited</span>}</>}
       <div className="spacer" />
       {p && <AnimatedSegmentedControl label="Experience" value={p.experience} onChange={s.setExperience} options={[{ value: 'beginner', label: 'Beginner', tip: 'Automatic settings' }, { value: 'pro', label: 'Professional', tip: 'Every stacking parameter' }]} />}
-      {p ? <GlassMenuButton size="sm" items={importItems}><ImagePlus />Import</GlassMenuButton> : <GlassMenuButton size="sm" items={quick} tip="Choose a mode and pick files in one step"><ImagePlus />Quick import</GlassMenuButton>}
+      {p ? <GlassMenuButton size="sm" items={importItems}><ImagePlus />Import</GlassMenuButton> : <><LiquidGlassButton size="sm" variant="primary" tip="Pick a folder: frames are sorted and the type is recognised" onClick={() => s.smartImport()} data-testid="smart-import"><Sparkles />Smart import</LiquidGlassButton><GlassMenuButton size="sm" items={quick} tip="Choose a mode and pick files in one step"><ImagePlus />Quick import</GlassMenuButton></>}
       {!p && <LiquidGlassButton size="sm" onClick={() => s.open()} kbd="Ctrl+O" tip="Open a saved project"><FolderOpen />Open project</LiquidGlassButton>}
       {p && <LiquidGlassButton size="sm" icon variant="ghost" tip="Save project" kbd="Ctrl+S" onClick={() => s.save()}><Save /></LiquidGlassButton>}
       {p && <LiquidGlassButton size="sm" variant="primary" disabled={!p.result} tip={p.result ? 'Export the stacked image' : 'Stack first, then export'} kbd="Ctrl+E" onClick={() => s.set({ modal: 'export' })}><Download />Export</LiquidGlassButton>}
@@ -164,6 +181,15 @@ export function Editor() {
       <motion.div layoutId={`ws-${s.project!.mode}`} transition={SPRING.space} style={{ gridArea: 'view', position: 'relative', minWidth: 0, minHeight: 0, display: 'grid' }}>
         <Viewer />
         {s.job?.state !== 'running' && <div className="toolbar-dock"><Toolbar /></div>}
+        <AnimatePresence>{s.alt && s.job?.state !== 'running' && (
+          <motion.div className="alt-dock" key="alt" initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -10 }} transition={SPRING.panel}>
+            <GlassCard raised className="alt-bar dense" data-testid="alt-bar">
+              <span className="num">Comparing <strong>{s.alt.label}</strong> with the current result</span>
+              <LiquidGlassButton size="sm" active={s.compareAlt} onClick={() => s.set({ compareAlt: !s.compareAlt, compare: false, showResult: true })}>{s.compareAlt ? 'Hide comparison' : 'Show comparison'}</LiquidGlassButton>
+              <LiquidGlassButton size="sm" variant="primary" onClick={s.useAlt}>Use {s.alt.label}</LiquidGlassButton>
+              <LiquidGlassButton size="sm" variant="ghost" onClick={s.dropAlt}>Discard</LiquidGlassButton>
+            </GlassCard>
+          </motion.div>)}</AnimatePresence>
         <AnimatePresence>{s.job?.state === 'running' && <ProcessingHud />}</AnimatePresence>
       </motion.div>
       <GlassSidebar side="right" title={<AnimatedSegmentedControl label="Controls" value={s.rightTab} onChange={(t) => s.set({ rightTab: t })} options={[{ value: 'stack', label: 'Stack' }, { value: 'adjust', label: 'Adjust' }, { value: 'artifacts', label: 'Artifacts' }]} />}>

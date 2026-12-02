@@ -20,7 +20,7 @@ export interface JobCtx {
   frame(id: string, patch: Partial<Frame>): void;
 }
 export interface FrameRef { id: string; path: string; name: string; masks?: MaskStroke[] }
-export interface StackOutput { img: Img; frames: number; summary: string; suggestedCrop?: Rect }
+export interface StackOutput { img: Img; frames: number; summary: string; suggestedCrop?: Rect; integration?: number; frameNoise?: number; dropped?: { name: string; reason: string }[] }
 
 export const check = (ctx: JobCtx): void => { if (ctx.isCancelled()) throw new CancelError(); };
 
@@ -84,16 +84,17 @@ function buildMask(mw: number, mh: number, f: number, dets: Detection[], strokes
 export interface TrailsInput { lights: FrameRef[]; darks: string[]; settings: TrailsSettings; common: CommonSettings; disabledDetections: string[] }
 
 export async function stackTrails(ctx: JobCtx, input: TrailsInput): Promise<StackOutput> {
-  const { lights, settings: st, common } = input; const disabled = new Set(input.disabledDetections);
-  const dark = await buildMaster(ctx, input.darks, common, 'dark');
+  const { settings: st, common } = input; const disabled = new Set(input.disabledDetections); const reverse = st.blend === 'comet-reverse'; const comet = st.blend === 'comet' || reverse;
+  const lights = reverse ? [...input.lights].reverse() : input.lights; // reverse comet: the newest exposure fades, the first stays bright
+  const dark = await buildMaster(ctx, input.darks, common, 'dark'); const clean = st.cleanBackground && !comet;
   ctx.stage(st.removeStreaks ? 'Blending frames and removing trails' : 'Blending frames', lights.length);
-  let acc: Img | null = null, used = 0, planes = 0, sats = 0; const PROXY = 1400;
-  const args = (fr: FrameRef): DecodeArgs => ({ path: fr.path, demosaic: common.demosaic, dark: dark?.data, calibW: dark?.w, calibH: dark?.h, streakProxy: st.removeStreaks ? PROXY : undefined, stats: st.blend === 'gapfill' });
+  let acc: Img | null = null, mean: Float32Array | null = null, cnt: Float32Array | null = null, used = 0, planes = 0, sats = 0, integration = 0; const PROXY = 1400; let refMedian: number[] | null = null; const sigmas: number[] = []; const dropped: { name: string; reason: string }[] = [];
+  const args = (fr: FrameRef): DecodeArgs => ({ path: fr.path, demosaic: common.demosaic, dark: dark?.data, calibW: dark?.w, calibH: dark?.h, streakProxy: st.removeStreaks ? PROXY : undefined, stats: true });
   type Item = { fr: FrameRef; res: DecodeResult };
   const process = async (cur: Item, prev: Proxy | undefined, next: Proxy | undefined): Promise<void> => {
     const { img } = cur.res;
-    if (!acc) acc = allocImg(img.w, img.h, img.c);
-    if (img.w !== acc.w || img.h !== acc.h) { ctx.warn(`${cur.fr.name}: size ${img.w}×${img.h} differs from the first frame — skipped`); ctx.frame(cur.fr.id, { flag: 'rejected', autoReason: 'Different image size' }); ctx.count({ rejected: 1 }); ctx.tick(); return; }
+    if (!acc) { acc = allocImg(img.w, img.h, img.c); if (clean) { mean = sharedF32(img.w * img.h * img.c); cnt = sharedF32(img.w * img.h); } }
+    if (img.w !== acc.w || img.h !== acc.h) { const reason = `Size ${img.w}×${img.h} differs from the first frame`; ctx.warn(`${cur.fr.name}: ${reason} — skipped`); dropped.push({ name: cur.fr.name, reason }); ctx.frame(cur.fr.id, { flag: 'rejected', autoReason: 'Different image size' }); ctx.count({ rejected: 1 }); ctx.tick(); return; }
     const f = Math.max(1, Math.ceil(Math.max(img.w, img.h) / PROXY)); const mw = Math.floor(img.w / f) || 1, mh = Math.floor(img.h / f) || 1;
     let dets: Detection[] = [];
     if (st.removeStreaks && cur.res.streakProxy) {
@@ -105,21 +106,29 @@ export async function stackTrails(ctx: JobCtx, input: TrailsInput): Promise<Stac
       ctx.frame(cur.fr.id, { detections: dets });
     }
     const mask = buildMask(mw, mh, f, dets, cur.fr.masks);
-    const thr = (cur.res.lumMedian ?? 0) + Math.max(6 * (cur.res.lumSigma ?? 0), 0.02);
-    await ctx.pool.bands('accum', { src: img.data, acc: acc.data, w: acc.w, h: acc.h, c: acc.c, mode: st.blend === 'lighten' ? 'max' : st.blend, mask, mw, mh, decay: st.cometDecay, thr, soft: Math.max(thr, 0.02) }, acc.h);
-    used++; ctx.count({ accepted: 1 }); ctx.tick(); ctx.preview(acc);
+    // Sky-level equalisation: an additive offset per channel (stars keep their brightness, the background is matched).
+    const med = cur.res.median ?? []; if (!refMedian) refMedian = med; const offset = st.equalize && med.length ? med.map((m, k) => Math.max(-0.2, Math.min(0.2, (refMedian![k] ?? m) - m))) : undefined;
+    const thr = (cur.res.lumMedian ?? 0) + (offset ? (offset[1] ?? 0) : 0) + Math.max(6 * (cur.res.lumSigma ?? 0), 0.02); if (cur.res.noise) sigmas.push(cur.res.noise);
+    await ctx.pool.bands('accum', { src: img.data, acc: acc.data, w: acc.w, h: acc.h, c: acc.c, mode: st.blend === 'lighten' ? 'max' : comet ? 'comet' : 'gapfill', mask, mw, mh, decay: st.cometDecay, thr, soft: Math.max(thr, 0.02), offset, mean: mean ?? undefined, cnt: cnt ?? undefined }, acc.h);
+    used++; integration += cur.res.meta.exposure ?? 0; ctx.count({ accepted: 1 }); ctx.tick(); ctx.preview(acc);
   };
   let pending: Item | null = null, prevProxy: Proxy | undefined;
-  for await (const d of decodeOrdered(ctx, lights, () => (acc ? lookahead(ctx, acc.w, acc.h, acc.c, 2) : 1), args)) {
-    if (d.error || !d.res) { ctx.warn(`${d.item.name}: ${d.error?.message ?? 'could not be decoded'}`); ctx.frame(d.item.id, { status: 'error', error: d.error?.message }); ctx.count({ rejected: 1 }); ctx.tick(); continue; }
+  for await (const d of decodeOrdered(ctx, lights, () => (acc ? lookahead(ctx, acc.w, acc.h, acc.c, clean ? 3 : 2) : 1), args)) {
+    if (d.error || !d.res) { const reason = d.error?.message ?? 'could not be decoded'; ctx.warn(`${d.item.name}: ${reason}`); dropped.push({ name: d.item.name, reason }); ctx.frame(d.item.id, { status: 'error', error: d.error?.message }); ctx.count({ rejected: 1 }); ctx.tick(); continue; }
     const cur: Item = { fr: d.item, res: d.res };
     if (pending) { const p: Item = pending; await process(p, prevProxy, cur.res.streakProxy); prevProxy = p.res.streakProxy; }
     pending = cur;
   }
   if (pending) await process(pending, prevProxy, undefined);
   if (!acc || !used) throw new Error('No frames could be stacked');
-  const found = planes + sats;
-  return { img: acc, frames: used, summary: `${used} frames blended (${st.blend})` + (st.removeStreaks ? `, ${found} trail${found === 1 ? '' : 's'} masked` : '') };
+  const A: Img = acc; sigmas.sort((p, q) => p - q); const sigma = sigmas.length ? sigmas[sigmas.length >> 1] : 0;
+  if (clean && mean && used >= 3) {
+    // The maximum of N noisy samples sits about sigma*sqrt(2 ln N) above their mean. Differences near that level are noise
+    // and get the mean; clearly larger differences are star trails and keep the maximum.
+    const lift = sigma * Math.sqrt(2 * Math.log(used)); await ctx.pool.bands('finalize', { op: 'cleanmax', acc: A.data, mean, cnt, lo: lift * 1.4 + 1e-5, hi: lift * 2.8 + 2e-5, w: A.w, c: A.c }, A.h);
+  }
+  const found = planes + sats; const label = st.blend === 'comet-reverse' ? 'reverse comet' : st.blend === 'gapfill' ? 'lighten with gap filling' : st.blend;
+  return { img: A, frames: used, integration, frameNoise: sigma, dropped, summary: `${used} frames blended (${label}${clean && used >= 3 ? ', clean background' : ''})` + (st.removeStreaks ? `, ${found} trail${found === 1 ? '' : 's'} masked` : '') };
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -160,10 +169,10 @@ export async function stackDeepSky(ctx: JobCtx, input: DeepSkyInput): Promise<St
   const args = (fr: FrameRef, withStars = true): DecodeArgs => ({ path: fr.path, demosaic: common.demosaic, dark: dark?.data, flat: flat?.data, calibW: (dark ?? flat)?.w, calibH: (dark ?? flat)?.h,
     stars: withStars ? { sigma: st.detectSigma, max: st.maxStars } : undefined, stats: withStars });
   let w = 0, h = 0, c = 3; let sum!: Float32Array, sumsq!: Float32Array, mx!: Float32Array, mn!: Float32Array, cnt!: Float32Array;
-  let refStars: Star[] = [], refMedian: number[] = []; let used = 0;
-  const reg: { fr: FrameRef; m: Mat; gain: number[]; offset: number[] }[] = []; const noise: number[][] = [];
+  let refStars: Star[] = [], refMedian: number[] = []; let used = 0, integration = 0, refNoise = 0, refFwhm = 0; const dropped: { name: string; reason: string }[] = []; const lumNoise: number[] = [];
+  const reg: { fr: FrameRef; m: Mat; gain: number[]; offset: number[]; weight: number }[] = []; const noise: number[][] = [];
   for await (const d of decodeOrdered(ctx, lights, () => (w ? lookahead(ctx, w, h, c, 5) : 1), (fr) => args(fr))) {
-    const fr = d.item; const fail = (reason: string, isRef: boolean) => { if (isRef) throw new Error(`Reference frame ${fr.name}: ${reason}`); ctx.warn(`${fr.name}: ${reason} — frame left out`); ctx.frame(fr.id, { flag: 'rejected', autoReason: reason }); ctx.count({ rejected: 1 }); ctx.tick(); };
+    const fr = d.item; const fail = (reason: string, isRef: boolean) => { if (isRef) throw new Error(`Reference frame ${fr.name}: ${reason}`); ctx.warn(`${fr.name}: ${reason} — frame left out`); dropped.push({ name: fr.name, reason }); ctx.frame(fr.id, { flag: 'rejected', autoReason: reason }); ctx.count({ rejected: 1 }); ctx.tick(); };
     const isRef = d.index === 0;
     if (d.error || !d.res) { fail(d.error?.message ?? 'could not be decoded', isRef); continue; }
     const { img, field } = d.res; const stars = field?.stars ?? [];
@@ -181,8 +190,11 @@ export async function stackDeepSky(ctx: JobCtx, input: DeepSkyInput): Promise<St
     }
     const gain = new Array(c).fill(1); const offset = new Array(c).fill(0);
     if (st.normalize && d.res.median) for (let k = 0; k < c; k++) offset[k] = refMedian[k] - d.res.median[k];
-    await ctx.pool.bands('warpAccum', { mode: 'stats', src: img.data, sw: img.w, sh: img.h, c, w, h, m, interp: st.interpolation, gain, offset, sum, sumsq, mx, mn, cnt }, h);
-    reg.push({ fr, m, gain, offset }); if (d.res.sigma) noise.push(d.res.sigma); used++; ctx.count({ accepted: 1 }); ctx.tick(); ctx.preview({ w, h, c, data: sum }, cnt);
+    // Quality weight: inverse noise variance, times how tight the stars are, relative to the reference frame.
+    const fw = stars.map((x) => x.fwhm).sort((p, q) => p - q); const fwhm = fw.length ? fw[fw.length >> 1] : 0; const ns = d.res.noise ?? 0; if (isRef) { refNoise = ns; refFwhm = fwhm; }
+    const weight = st.weighting && refNoise > 0 && ns > 0 ? Math.max(0.2, Math.min(2.5, (refNoise / ns) ** 2 * (refFwhm > 0 && fwhm > 0 ? refFwhm / fwhm : 1))) : 1;
+    await ctx.pool.bands('warpAccum', { mode: 'stats', src: img.data, sw: img.w, sh: img.h, c, w, h, m, interp: st.interpolation, gain, offset, sum, sumsq, mx, mn, cnt, weight: st.method === 'average' ? weight : 1 }, h);
+    reg.push({ fr, m, gain, offset, weight }); if (d.res.sigma) noise.push(d.res.sigma); if (ns) lumNoise.push(ns); integration += d.res.meta.exposure ?? 0; used++; ctx.count({ accepted: 1 }); ctx.tick(); ctx.preview({ w, h, c, data: sum }, cnt);
   }
   if (used < 2) throw new Error('Deep-sky stacking needs at least two frames that can be aligned');
   let trails = 0;
@@ -203,7 +215,7 @@ export async function stackDeepSky(ctx: JobCtx, input: DeepSkyInput): Promise<St
       const r = d.item;
       if (d.error || !d.res) { ctx.warn(`${r.fr.name}: ${d.error?.message ?? 'could not be decoded'} in the second pass`); ctx.tick(); continue; }
       const rej = new Uint16Array(new SharedArrayBuffer(rw * rh * 2));
-      await ctx.pool.bands('warpAccum', { mode: 'clip', src: d.res.img.data, sw: w, sh: h, c, w, h, m: r.m, interp: st.interpolation, gain: r.gain, offset: r.offset, sum: sum2, cnt2, mean, std, kappa: st.kappa, rej, rw, rh }, h);
+      await ctx.pool.bands('warpAccum', { mode: 'clip', src: d.res.img.data, sw: w, sh: h, c, w, h, m: r.m, interp: st.interpolation, gain: r.gain, offset: r.offset, weight: r.weight, sum: sum2, cnt2, mean, std, kappa: st.kappa, rej, rw, rh }, h);
       // Lines in the per-frame rejection map are satellite or airplane trails that this frame contributed.
       const bin = new Uint8Array(rw * rh), val = new Float32Array(rw * rh); for (let i = 0; i < bin.length; i++) { val[i] = rej[i]; bin[i] = rej[i] >= need ? 1 : 0; }
       const lines = findLines(bin, val, rw, rh, 0.05 * Math.max(rw, rh), 1);
@@ -214,5 +226,6 @@ export async function stackDeepSky(ctx: JobCtx, input: DeepSkyInput): Promise<St
     sum = sum2;
   }
   const label = st.method === 'sigma' && used >= 4 ? `kappa-sigma ${st.kappa}` : st.method === 'trimmed' && used >= 3 ? 'trimmed average' : 'average';
-  return { img: { w, h, c, data: sum }, frames: used, summary: `${used} frames aligned and stacked (${label})` + (trails ? `, ${trails} trail${trails === 1 ? '' : 's'} rejected` : '') };
+  lumNoise.sort((p, q) => p - q);
+  return { img: { w, h, c, data: sum }, frames: used, integration, dropped, frameNoise: lumNoise.length ? lumNoise[lumNoise.length >> 1] : 0, summary: `${used} frames aligned and stacked (${label}${st.weighting && st.method !== 'trimmed' ? ', quality-weighted' : ''})` + (trails ? `, ${trails} trail${trails === 1 ? '' : 's'} rejected` : '') };
 }

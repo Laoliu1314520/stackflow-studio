@@ -15,6 +15,9 @@ export interface FrameMeta {
   aperture?: number;
   focal?: number;
   time?: number; // epoch ms
+  bytes?: number; // file size
+  /** Fingerprint of the file's contents; two files with the same fingerprint are the same photograph saved twice. */
+  digest?: string;
 }
 
 export interface FrameQuality {
@@ -25,7 +28,16 @@ export interface FrameQuality {
   sharpness?: number; // mean gradient energy
   background?: number; // median linear luminance 0..1
   noise?: number;
+  /** Fraction of pixels with a clipped channel (0..1). */
+  clipped?: number;
+  /** Median star elongation, 0 = round, towards 1 = line. */
+  eccentricity?: number;
+  /** 0..1: how consistently the stars are elongated in the same direction. */
+  elongCoherence?: number;
 }
+
+export interface FrameIssue { code: 'duplicate' | 'overexposed' | 'underexposed' | 'noisy' | 'blurred' | 'tracking' | 'clouds' | 'fog' | 'straylight' | 'shake'; text: string; severity: 'warn' | 'reject' }
+export interface FrameAssessment { score: number; issues: FrameIssue[] }
 
 export interface Detection {
   id: string;
@@ -57,13 +69,19 @@ export interface Frame {
   flag: 'accepted' | 'rejected';
   /** Set when the app (not the user) rejected the frame, with the reason. */
   autoReason?: string;
+  /** The user restored this frame after an automatic rejection; automatic selection leaves it alone from then on. */
+  userKeep?: boolean;
   detections?: Detection[];
   masks?: MaskStroke[];
 }
 
 export interface TrailsSettings {
-  blend: 'lighten' | 'gapfill' | 'comet';
+  blend: 'lighten' | 'gapfill' | 'comet' | 'comet-reverse';
   cometDecay: number; // 0.90..0.999 per frame
+  /** Average the parts of the scene that do not change (sky background, foreground) instead of taking their noisy maximum. */
+  cleanBackground: boolean;
+  /** Offset every exposure to the sky brightness of the first, so one brighter exposure cannot wash out the sky. */
+  equalize: boolean;
   removeStreaks: boolean;
   streakSigma: number; // detection threshold
   streakMinLength: number; // fraction of the long edge, e.g. 0.03
@@ -75,6 +93,8 @@ export interface DeepSkySettings {
   transform: 'similarity' | 'affine';
   interpolation: 'bilinear' | 'bicubic' | 'lanczos';
   normalize: boolean;
+  /** Weight frames by their noise and star sharpness (average and kappa-sigma methods). */
+  weighting: boolean;
   referenceId?: string; // undefined = best frame
   maxStars: number;
   detectSigma: number;
@@ -87,6 +107,8 @@ export interface MacroSettings {
   radius: number; // focus-measure smoothing radius (weighted method)
   sharpPower: number; // contrast of the weights (weighted method)
   matchExposure: boolean;
+  /** Keep the fused result inside the range of the source slices (suppresses halos). */
+  haloClamp: boolean;
 }
 
 export interface CommonSettings {
@@ -135,7 +157,18 @@ export interface ResultInfo {
   median: number[];
   mad: number[];
   summary: string;
+  /** Seconds the engine needed. */
+  seconds?: number;
+  /** Sum of the exposure times of the frames used, when the files carry them. */
+  integration?: number;
+  /** Measured background noise of a typical single frame divided by that of the result. */
+  noiseGain?: number;
+  /** Frames left out by the engine, with the reason. */
+  dropped?: { name: string; reason: string }[];
 }
+
+/** Removal of a smooth background gradient (light pollution) from the stacked image, non-destructively. */
+export interface BackgroundSettings { enabled: boolean; degree: 1 | 2 | 3 }
 
 export interface Project {
   version: 1;
@@ -148,6 +181,7 @@ export interface Project {
   adjustments: Adjustments;
   crop: Rect | null;
   retouch: RetouchStroke[];
+  background?: BackgroundSettings;
   result: ResultInfo | null;
   createdAt: number;
   updatedAt: number;
@@ -227,7 +261,7 @@ export const defaultAdjustments = (): Adjustments => ({
 
 export const defaultSettings = (): StackSettings => ({
   common: { demosaic: 'quality', autoReject: true },
-  trails: { blend: 'lighten', cometDecay: 0.97, removeStreaks: true, streakSigma: 6, streakMinLength: 0.03 },
-  deepsky: { method: 'trimmed', kappa: 2.5, transform: 'similarity', interpolation: 'bicubic', normalize: true, maxStars: 200, detectSigma: 5 },
-  macro: { method: 'pyramid', align: true, levels: 0, radius: 4, sharpPower: 4, matchExposure: true },
+  trails: { blend: 'lighten', cometDecay: 0.97, cleanBackground: true, equalize: true, removeStreaks: true, streakSigma: 6, streakMinLength: 0.03 },
+  deepsky: { method: 'trimmed', kappa: 2.5, transform: 'similarity', interpolation: 'bicubic', normalize: true, weighting: true, maxStars: 200, detectSigma: 5 },
+  macro: { method: 'pyramid', align: true, levels: 0, radius: 4, sharpPower: 4, matchExposure: true, haloClamp: true },
 });

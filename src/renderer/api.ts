@@ -1,5 +1,5 @@
 // Typed access to the main process (window.sf) and to the engine (direct MessagePort RPC).
-import type { Adjustments, ExportOptions, Frame, JobProgress, Mode, Project, Rect, RetouchStroke, Settings, StackSettings, SysInfo, SysStats, ViewInfo } from '../shared/types';
+import type { Adjustments, BackgroundSettings, ExportOptions, Frame, JobProgress, Mode, Project, Rect, ResultInfo, RetouchStroke, Settings, StackSettings, SysInfo, SysStats, ViewInfo } from '../shared/types';
 
 export interface SfApi {
   forceGlass: boolean;
@@ -10,8 +10,11 @@ export interface SfApi {
   getSettings(): Promise<Settings>; setSettings(p: Partial<Settings>): Promise<Settings>;
   setChrome(dark: boolean): Promise<void>; showInFolder(p: string): Promise<void>; info(): Promise<{ version: string; platform: string; cacheDir: string }>;
   ask(o: { message: string; detail?: string; buttons: string[]; cancelId: number }): Promise<number>; setDirty(d: boolean): Promise<void>; closeNow(): Promise<void>; onRequestClose(cb: () => void): void;
+  autosaveWrite(id: string, json: string): Promise<boolean>; autosaveList(): Promise<AutosaveEntry[]>; autosaveRead(id: string): Promise<{ project: Project; path: string | null; savedAt: number } | null>; autosaveClear(id: string): Promise<void>;
+  cacheInfo(): Promise<{ bytes: number; files: number; path: string }>; cacheClear(): Promise<{ bytes: number; files: number }>; writeText(path: string, text: string): Promise<boolean>;
   onEngineDown(cb: () => void): void; onOpenProject(cb: (p: string) => void): void;
 }
+export interface AutosaveEntry { id: string; name: string; mode: Mode; frames: number; path: string | null; savedAt: number }
 export const sf: SfApi = (window as any).sf;
 
 type Listener = (data: any) => void;
@@ -35,7 +38,9 @@ class EngineClient {
   sysInfo = () => this.call<SysInfo>('sysInfo');
   addFrames = (items: { id: string; path: string }[]) => this.call('addFrames', { items });
   removeFrames = (ids: string[]) => this.call('removeFrames', { ids });
-  stack = (p: { jobId: string; mode: Mode; frames: Frame[]; settings: StackSettings; referenceId?: string }) => this.call('stack', p);
+  stack = (p: { jobId: string; mode: Mode; frames: Frame[]; settings: StackSettings; referenceId?: string; slot?: 'main' | 'alt' }) => this.call('stack', p);
+  setBackground = (background: BackgroundSettings) => this.call<{ version: number; median: number[]; mad: number[] }>('setBackground', { background });
+  promoteAlt = (info: ResultInfo) => this.call<ResultInfo>('promoteAlt', { info }); dropAlt = () => this.call('dropAlt');
   cancel = () => this.call('cancel');
   openView = (src: string, path?: string) => this.call<ViewInfo>('openView', { src, path });
   tile = (src: string, level: number, tx: number, ty: number, path?: string) => this.call<{ width: number; height: number; data: ArrayBuffer }>('tile', { src, level, tx, ty, path });

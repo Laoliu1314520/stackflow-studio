@@ -77,7 +77,7 @@ export async function stackMacro(ctx: JobCtx, input: MacroInput): Promise<StackO
   let nLev = 0; const gw: number[] = [], gh: number[] = []; const G: Float32Array[] = [], bestL: Float32Array[] = [], bestE: Float32Array[] = []; let tmp!: Float32Array, base!: Float32Array;
   // weighted buffers
   let lumB!: Float32Array, foc!: Float32Array, foc2!: Float32Array, accC!: Float32Array, accW!: Float32Array;
-  let x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+  let x0 = 0, y0 = 0, x1 = 0, y1 = 0; let mxB: Float32Array | null = null, mnB: Float32Array | null = null; const dropped: { name: string; reason: string }[] = []; let clamped = 0;
   const setup = (W: number, H: number, C: number) => {
     w = W; h = H; c = C; aligned = sharedF32(w * h * c); x1 = w - 1; y1 = h - 1;
     if (st.method === 'pyramid') {
@@ -86,6 +86,7 @@ export async function stackMacro(ctx: JobCtx, input: MacroInput): Promise<StackO
       G.push(aligned); for (let l = 1; l <= nLev; l++) G.push(sharedF32(gw[l] * gh[l] * c));
       for (let l = 0; l < nLev; l++) { bestL.push(sharedF32(gw[l] * gh[l] * c)); bestE.push(sharedF32(gw[l] * gh[l])); }
       tmp = sharedF32(gw[1] * gh[0] * c); base = sharedF32(gw[nLev] * gh[nLev] * c);
+      if (st.haloClamp) { mxB = sharedF32(w * h * c); mnB = sharedF32(w * h * c); mxB.fill(-Infinity); mnB.fill(Infinity); }
     } else { lumB = sharedF32(w * h); foc = sharedF32(w * h); foc2 = sharedF32(w * h); accC = sharedF32(w * h * c); accW = sharedF32(w * h); }
   };
   for await (const d of decodeOrdered(ctx, lights, () => (w ? lookahead(ctx, w, h, c, st.method === 'pyramid' ? 5 : 4) : 1), args)) {
@@ -96,7 +97,7 @@ export async function stackMacro(ctx: JobCtx, input: MacroInput): Promise<StackO
     if (img.w !== w || img.h !== h) { ctx.warn(`${fr.name}: size differs from the first frame — skipped`); ctx.frame(fr.id, { flag: 'rejected', autoReason: 'Different image size' }); ctx.count({ rejected: 1 }); ctx.tick(); continue; }
     if (st.align && prevProxy) {
       const r = alignSimilarity(prevProxy.data, proxy.data, proxy.w, proxy.h);
-      if (!r.ok) { failedAlign++; ctx.warn(`${fr.name}: alignment did not converge — frame left out`); ctx.frame(fr.id, { flag: 'rejected', autoReason: 'Could not be aligned' }); ctx.count({ rejected: 1 }); ctx.tick(); continue; }
+      if (!r.ok) { failedAlign++; dropped.push({ name: fr.name, reason: 'Could not be aligned with the previous slice' }); ctx.warn(`${fr.name}: alignment did not converge — frame left out`); ctx.frame(fr.id, { flag: 'rejected', autoReason: 'Could not be aligned' }); ctx.count({ rejected: 1 }); ctx.tick(); continue; }
       chain = composeMat(scaleMat(r.m, proxy.f), chain);
     }
     prevProxy = proxy;
@@ -106,6 +107,7 @@ export async function stackMacro(ctx: JobCtx, input: MacroInput): Promise<StackO
     for (const [px, py] of [[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]] as const) { const inv = invertMat(chain); const [rx, ry] = applyMat(inv, px, py);
       if (px === 0) x0 = Math.max(x0, rx); else x1 = Math.min(x1, rx); if (py === 0) y0 = Math.max(y0, ry); else y1 = Math.min(y1, ry); }
     check(ctx);
+    if (mxB && mnB) await pool.bands('accum', { src: aligned, acc: mxB, mn: mnB, w, h, c, mode: 'minmax' }, h); // per-pixel range of the sources, before the pyramid overwrites `aligned`
     if (st.method === 'pyramid') {
       for (let l = 0; l < nLev; l++) {
         await pool.bands('convH', { src: G[l], dst: tmp, k: K5, w: gw[l], c, step: 2 }, gh[l]);
@@ -133,11 +135,16 @@ export async function stackMacro(ctx: JobCtx, input: MacroInput): Promise<StackO
     await pool.bands('finalize', { op: 'scale', acc: base, s: 1 / used, w: gw[nLev], c }, gh[nLev]);
     let cur = base;
     for (let l = nLev - 1; l >= 0; l--) { await pool.bands('up2', { coarse: cur, cw: gw[l + 1], ch: gh[l + 1], fine: bestL[l], out: bestL[l], w: gw[l], c, op: 'add' }, gh[l]); cur = bestL[l]; }
-    out = cur; for (let i = 0; i < out.length; i++) if (out[i] < 0) out[i] = 0; ctx.tick();
+    out = cur;
+    // Halo suppression: a fused value can never be brighter or darker than every source slice at that pixel.
+    if (mxB && mnB) clamped = (await pool.bands('finalize', { op: 'clamp', acc: out, mx: mxB, mn: mnB, w, c }, h)).reduce((p: number, q: number) => p + (q ?? 0), 0);
+    else for (let i = 0; i < out.length; i++) if (out[i] < 0) out[i] = 0;
+    ctx.tick();
   } else { await pool.bands('finalize', { op: 'weighted', accC, accW, w, c }, h); out = accC; }
   const crop: Rect = { x: Math.ceil(x0), y: Math.ceil(y0), w: Math.floor(x1) - Math.ceil(x0) + 1, h: Math.floor(y1) - Math.ceil(y0) + 1 };
   const needsCrop = crop.x > 0 || crop.y > 0 || crop.w < w || crop.h < h;
-  return { img: { w, h, c, data: out }, frames: used, summary: `${used} frames fused (${st.method === 'pyramid' ? 'pyramid' : 'weighted average'})` + (failedAlign ? `, ${failedAlign} not aligned` : ''),
+  void clamped;
+  return { img: { w, h, c, data: out }, frames: used, dropped, summary: `${used} frames fused (${st.method === 'pyramid' ? 'pyramid' : 'weighted average'}${st.method === 'pyramid' && st.haloClamp ? ', halo suppression' : ''})` + (failedAlign ? `, ${failedAlign} not aligned` : ''),
     suggestedCrop: needsCrop && crop.w > w * 0.5 && crop.h > h * 0.5 ? crop : undefined };
 }
 

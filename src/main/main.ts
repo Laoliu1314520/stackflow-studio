@@ -1,6 +1,6 @@
 // Electron main process: window, native dialogs, settings, and the engine utility process.
 import { app, BrowserWindow, dialog, ipcMain, MessageChannelMain, nativeTheme, net, protocol, shell, utilityProcess, type UtilityProcess } from 'electron';
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, renameSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, renameSync } from 'node:fs';
 import { basename, extname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { IMAGE_EXT, type Settings } from '../shared/types';
@@ -93,3 +93,16 @@ ipcMain.handle('app:close', () => { closing = true; win?.close(); });
 ipcMain.handle('dialog:ask', async (_e, o: { message: string; detail?: string; buttons: string[]; cancelId: number }) => {
   if (process.env.SF_TEST_ASK) return Number(process.env.SF_TEST_ASK);
   const r = await dialog.showMessageBox(win!, { type: 'question', message: o.message, detail: o.detail, buttons: o.buttons, defaultId: 0, cancelId: o.cancelId, noLink: true }); return r.response; });
+
+// ---- autosave (crash recovery), cache management, report files ----------------------------------------
+const autosaveDir = () => join(userData(), 'autosave');
+const safeId = (id: string) => id.replace(/[^a-z0-9-]/gi, '').slice(0, 64);
+ipcMain.handle('autosave:write', (_e, id: string, json: string) => { try { mkdirSync(autosaveDir(), { recursive: true }); const f = join(autosaveDir(), safeId(id) + '.json'); writeFileSync(f + '.tmp', json); renameSync(f + '.tmp', f); return true; } catch { return false; } });
+ipcMain.handle('autosave:list', () => { try { return readdirSync(autosaveDir()).filter((n) => n.endsWith('.json')).map((n) => { try { const j = JSON.parse(readFileSync(join(autosaveDir(), n), 'utf8')); return { id: j.project.id, name: j.project.name, mode: j.project.mode, frames: j.project.frames.length, path: j.path ?? null, savedAt: j.savedAt }; } catch { return null; } }).filter(Boolean); } catch { return []; } });
+ipcMain.handle('autosave:read', (_e, id: string) => { try { return JSON.parse(readFileSync(join(autosaveDir(), safeId(id) + '.json'), 'utf8')); } catch { return null; } });
+ipcMain.handle('autosave:clear', (_e, id: string) => { rmSync(join(autosaveDir(), safeId(id) + '.json'), { force: true }); });
+const dirSize = (d: string): { bytes: number; files: number } => { let bytes = 0, files = 0; try { for (const e of readdirSync(d, { withFileTypes: true })) { const f = join(d, e.name); if (e.isDirectory()) { const r = dirSize(f); bytes += r.bytes; files += r.files; } else { bytes += statSync(f).size; files++; } } } catch { /* unreadable */ } return { bytes, files }; };
+ipcMain.handle('cache:info', () => ({ ...dirSize(cacheDir()), path: cacheDir() }));
+// Thumbnails are recreated on demand; previews of saved projects (shown on Home) are kept.
+ipcMain.handle('cache:clear', () => { rmSync(join(cacheDir(), 'thumbs'), { recursive: true, force: true }); return dirSize(cacheDir()); });
+ipcMain.handle('file:writeText', (_e, path: string, text: string) => { writeFileSync(path, text, 'utf8'); return true; });
