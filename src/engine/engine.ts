@@ -1,0 +1,261 @@
+// The engine: frame analysis queue, stacking jobs with measured progress, the tile server for the viewer,
+// retouching, export and project files. It is UI-agnostic; host.ts exposes it over a message port.
+import { createHash } from 'node:crypto';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createReadStream, createWriteStream, existsSync, statSync } from 'node:fs';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import { join } from 'node:path';
+import type { Adjustments, ExportOptions, Frame, FrameKind, JobProgress, Mode, Project, Rect, ResultInfo, RetouchStroke, StackSettings, SysInfo, SysStats, ViewInfo } from '../shared/types';
+import sharp from 'sharp';
+import { adjustParams, applyAdjust, autoStretch, mtf, stretchToMtf } from '../shared/adjust';
+import { encodeSrgbInPlace, watchStream, writeExport } from './exporter';
+import { stackMacro } from './focus';
+import { allocImg, binImg, encodeLut, robustStats, toHalf, type Img } from './image';
+import { CancelError, stackDeepSky, stackTrails, type FrameRef, type JobCtx, type StackOutput } from './pipelines';
+import { Pool } from './pool';
+import { applyStroke } from './retouch';
+import type { AnalyzeResult, DecodeResult } from './tasks';
+
+export interface EngineOptions { cacheDir: string; workerFile?: string; threads?: number; memoryGb?: number; emit: (event: string, data: any, transfer?: ArrayBuffer[]) => void }
+export interface StackRequest { jobId: string; mode: Mode; frames: Pick<Frame, 'id' | 'path' | 'name' | 'kind' | 'flag' | 'masks' | 'detections'>[]; settings: StackSettings; referenceId?: string }
+
+const TILE = 512;
+interface View { img: Img; levels: Img[]; version: number }
+
+export class Engine {
+  readonly pool: Pool; readonly threads: number; memBytes: number;
+  private emit: EngineOptions['emit']; private cacheDir: string;
+  private views = new Map<string, View>(); private frameViewOrder: string[] = []; private version = 1;
+  private base: Img | null = null; private result: Img | null = null; private resultInfo: ResultInfo | null = null;
+  private cancelFlag = false; private jobRunning = false;
+  private analyzeQueue: { id: string; path: string }[] = []; private analyzing = 0; private removed = new Set<string>();
+  private statsTimer: NodeJS.Timeout | null = null; private lastCpu = os.cpus(); private smi: ChildProcess | null = null; private gpu: SysStats['gpu'];
+
+  constructor(o: EngineOptions) {
+    this.emit = o.emit; this.cacheDir = o.cacheDir;
+    const cores = os.availableParallelism?.() ?? os.cpus().length;
+    this.threads = Math.max(1, o.threads && o.threads > 0 ? Math.min(o.threads, cores) : Math.max(1, cores - 1));
+    this.memBytes = (o.memoryGb && o.memoryGb > 0 ? o.memoryGb : Math.max(1.5, (os.totalmem() / 2 ** 30) * 0.45)) * 2 ** 30;
+    this.pool = new Pool(this.threads, o.workerFile);
+  }
+
+  sysInfo(): SysInfo {
+    return { cpuModel: os.cpus()[0]?.model?.trim() ?? 'CPU', threads: this.threads, ramTotal: os.totalmem(), platform: `${os.type()} ${os.release()}`, gpus: this.gpu ? [{ name: this.gpu.name, vramTotal: this.gpu.vramTotal }] : [],
+      compute: { device: 'cpu', threads: this.threads, gpuCompute: false, gpuNote: 'Stacking runs on the CPU across worker threads in this version. The GPU renders the viewer; GPU-accelerated stacking is not implemented yet.' } };
+  }
+
+  // ---- system statistics ---------------------------------------------------------------------
+  startStats(): void {
+    if (this.statsTimer) return;
+    this.statsTimer = setInterval(() => {
+      const now = os.cpus(); let idle = 0, total = 0;
+      for (let i = 0; i < now.length; i++) { const a = this.lastCpu[i]?.times, b = now[i].times; if (!a) continue; const t = (k: keyof typeof b) => b[k] - a[k]; const sum = t('user') + t('nice') + t('sys') + t('idle') + t('irq'); idle += t('idle'); total += sum; }
+      this.lastCpu = now;
+      const s: SysStats = { cpu: total > 0 ? 1 - idle / total : 0, ramUsed: os.totalmem() - os.freemem(), ramTotal: os.totalmem(), engineRss: process.memoryUsage().rss, gpu: this.gpu };
+      this.emit('sys', s);
+    }, 1000);
+    // GPU load and memory come from the NVIDIA driver's own tool when it exists; otherwise they are simply not shown.
+    try {
+      const p = spawn('nvidia-smi', ['--query-gpu=name,utilization.gpu,memory.used,memory.total', '--format=csv,noheader,nounits', '-l', '1'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+      p.on('error', () => { this.smi = null; }); p.on('exit', () => { this.smi = null; this.gpu = undefined; });
+      p.stdout!.on('data', (b: Buffer) => { const line = b.toString().trim().split('\n').pop() ?? ''; const f = line.split(',').map((x) => x.trim());
+        if (f.length >= 4 && !Number.isNaN(Number(f[1]))) this.gpu = { name: f[0], util: Number(f[1]) / 100, vramUsed: Number(f[2]) * 2 ** 20, vramTotal: Number(f[3]) * 2 ** 20 }; });
+      this.smi = p;
+    } catch { this.smi = null; }
+  }
+  stopStats(): void { if (this.statsTimer) clearInterval(this.statsTimer); this.statsTimer = null; this.smi?.kill(); this.smi = null; }
+
+  // ---- frame analysis (thumbnails + quality) --------------------------------------------------
+  addFrames(items: { id: string; path: string }[]): void { for (const it of items) { this.removed.delete(it.id); this.analyzeQueue.push(it); } this.pumpAnalyze(); }
+  removeFrames(ids: string[]): void { for (const id of ids) { this.removed.add(id); this.views.delete('frame:' + id); } this.analyzeQueue = this.analyzeQueue.filter((q) => !this.removed.has(q.id)); }
+
+  private pumpAnalyze(): void {
+    const limit = this.jobRunning ? 1 : Math.max(1, this.threads - 1);
+    while (this.analyzing < limit && this.analyzeQueue.length) {
+      const it = this.analyzeQueue.shift()!; this.analyzing++;
+      this.analyzeOne(it).catch((e) => this.emit('frame', { id: it.id, patch: { status: 'error', error: e?.message ?? String(e) } })).finally(() => { this.analyzing--; this.pumpAnalyze(); });
+    }
+  }
+  private async analyzeOne(it: { id: string; path: string }): Promise<void> {
+    const st = await stat(it.path).catch(() => null); if (!st) throw new Error('File not found');
+    const key = createHash('sha1').update(`${it.path}|${st.size}|${st.mtimeMs}|v2`).digest('hex'); const thumbPath = join(this.cacheDir, 'thumbs', key + '.jpg'), metaPath = join(this.cacheDir, 'thumbs', key + '.json');
+    let r: AnalyzeResult | null = null;
+    if (existsSync(thumbPath) && existsSync(metaPath)) { try { r = JSON.parse(await readFile(metaPath, 'utf8')); } catch { r = null; } }
+    if (!r) { r = await this.pool.run<AnalyzeResult>('analyze', { path: it.path, thumbPath, thumbSize: 360 }); await writeFile(metaPath, JSON.stringify(r)); }
+    if (this.removed.has(it.id)) return;
+    this.emit('frame', { id: it.id, patch: { status: 'ready', meta: r.meta, quality: r.quality, thumb: r.thumb } });
+  }
+
+  // ---- stacking -------------------------------------------------------------------------------
+  cancel(): void { this.cancelFlag = true; }
+
+  async stack(req: StackRequest): Promise<void> {
+    if (this.jobRunning) throw new Error('A stacking job is already running');
+    this.jobRunning = true; this.cancelFlag = false; const t0 = Date.now();
+    const by = (k: FrameKind) => req.frames.filter((f) => f.kind === k && (k !== 'light' || f.flag === 'accepted'));
+    const lights: FrameRef[] = by('light').map((f) => ({ id: f.id, path: f.path, name: f.name, masks: f.masks })); const paths = (k: FrameKind) => by(k).map((f) => f.path);
+    const s = req.settings; const sigmaPass = req.mode === 'deepsky' && s.deepsky.method === 'sigma' && lights.length >= 4;
+    const units = req.mode === 'trails' ? paths('dark').length + lights.length : req.mode === 'deepsky' ? paths('bias').length + paths('dark').length + paths('flat').length + lights.length * (sigmaPass ? 2 : 1) : lights.length + (s.macro.method === 'pyramid' ? 1 : 0);
+    const p: JobProgress = { jobId: req.jobId, state: 'running', stage: 'Preparing', stageIndex: 0, stageCount: 1, done: 0, total: 0, fraction: 0, accepted: 0, rejected: 0, airplanes: 0, satellites: 0, elapsed: 0, warnings: [] };
+    let unitsDone = 0, lastEmit = 0, lastPreview = 0; const ticks: number[] = [];
+    const push = (force = false) => { const now = Date.now(); if (!force && now - lastEmit < 120) return; lastEmit = now; p.elapsed = (now - t0) / 1000; p.fraction = units ? Math.min(1, unitsDone / units) : 0;
+      // ETA from the measured rate of the most recent frames
+      if (ticks.length >= 3) { const win = ticks.slice(-12); const rate = (win.length - 1) / Math.max(1e-3, (win[win.length - 1] - win[0]) / 1000); p.eta = rate > 0 ? Math.max(0, (units - unitsDone) / rate) : undefined; } else p.eta = undefined;
+      this.emit('job', { ...p, warnings: [...p.warnings] }); };
+    const ctx: JobCtx = {
+      pool: this.pool, threads: this.threads, memBytes: this.memBytes, isCancelled: () => this.cancelFlag,
+      stage: (name, total) => { p.stage = name; p.stageIndex++; p.done = 0; p.total = total; push(true); },
+      tick: () => { p.done++; unitsDone++; ticks.push(Date.now()); push(); },
+      count: (c) => { p.accepted += c.accepted ?? 0; p.rejected += c.rejected ?? 0; p.airplanes += c.airplanes ?? 0; p.satellites += c.satellites ?? 0; },
+      warn: (m) => { if (p.warnings.length < 200) p.warnings.push(m); push(true); },
+      frame: (id, patch) => this.emit('frame', { id, patch }),
+      preview: (img, weight) => { const now = Date.now(); if (now - lastPreview < 1200) return; lastPreview = now; this.emitPreview(img, weight, req.mode === 'deepsky'); },
+    };
+    p.stageCount = req.mode === 'deepsky' ? (paths('bias').length ? 1 : 0) + (paths('dark').length ? 1 : 0) + (paths('flat').length ? 1 : 0) + (sigmaPass ? 2 : 1) : req.mode === 'trails' ? (paths('dark').length ? 2 : 1) : s.macro.method === 'pyramid' ? 2 : 1;
+    try {
+      if (!lights.length) throw new Error('There are no accepted light frames to stack');
+      const disabled = req.frames.flatMap((f) => (f.detections ?? []).filter((d) => !d.enabled).map((d) => d.id));
+      let out: StackOutput;
+      if (req.mode === 'trails') out = await stackTrails(ctx, { lights, darks: paths('dark'), settings: s.trails, common: s.common, disabledDetections: disabled });
+      else if (req.mode === 'deepsky') out = await stackDeepSky(ctx, { lights, darks: paths('dark'), flats: paths('flat'), biases: paths('bias'), settings: s.deepsky, common: s.common, referenceId: req.referenceId });
+      else out = await stackMacro(ctx, { lights, settings: s.macro, common: s.common });
+      const info = this.setResult(out.img, { mode: req.mode, frames: out.frames, summary: out.summary });
+      p.state = 'done'; p.result = info; p.fraction = 1; p.eta = 0; p.stage = 'Finished'; push(true);
+      if (out.suggestedCrop) this.emit('suggestCrop', out.suggestedCrop);
+    } catch (e: any) {
+      if (e instanceof CancelError || this.cancelFlag) { p.state = 'cancelled'; p.stage = 'Cancelled'; } else { p.state = 'error'; p.error = e?.message ?? String(e); p.stage = 'Failed'; }
+      p.eta = undefined; push(true);
+    } finally { this.jobRunning = false; this.cancelFlag = false; this.pumpAnalyze(); }
+  }
+
+  private emitPreview(img: Img, weight: Float32Array | undefined, stretch: boolean): void {
+    const f = Math.max(1, Math.ceil(Math.max(img.w, img.h) / 1100)); const w = Math.floor(img.w / f), h = Math.floor(img.h / f); if (w < 2 || h < 2) return;
+    const lin = new Float32Array(w * h * 3); const perCh = weight ? weight.length === img.w * img.h * img.c : false;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const p = (y * f) * img.w + x * f, i = p * img.c, o = (y * w + x) * 3;
+      for (let k = 0; k < 3; k++) { const kk = Math.min(k, img.c - 1); let v = img.data[i + kk]; if (weight) { const wt = perCh ? weight[i + kk] : weight[p]; v = wt > 0 ? v / wt : 0; } lin[o + k] = v; } }
+    let black = 0, m = 0.5;
+    if (stretch) { const lum = new Float32Array(w * h); for (let i = 0; i < w * h; i++) lum[i] = 0.2126 * lin[i * 3] + 0.7152 * lin[i * 3 + 1] + 0.0722 * lin[i * 3 + 2]; const st = robustStats(lum); const a = autoStretch([st.median], [st.mad]); black = a.blacks; m = stretchToMtf(a.stretch); }
+    const out = new Uint8ClampedArray(w * h * 4); const lut = encodeLut();
+    for (let i = 0, n = w * h; i < n; i++) { for (let k = 0; k < 3; k++) { let v = lin[i * 3 + k]; if (stretch) v = mtf((v - black) / (1 - black), m); out[i * 4 + k] = lut[v <= 0 ? 0 : v >= 1 ? 4096 : (v * 4096) | 0]; } out[i * 4 + 3] = 255; }
+    this.emit('preview', { width: w, height: h, data: out.buffer }, [out.buffer as ArrayBuffer]);
+  }
+
+  private stats(img: Img): { median: number[]; mad: number[] } {
+    const median: number[] = [], mad: number[] = []; for (let k = 0; k < img.c; k++) { const s = robustStats(img.data, img.data.length, k, img.c); median.push(s.median); mad.push(s.mad); } return { median, mad };
+  }
+
+  private setResult(img: Img, meta: { mode: Mode; frames: number; summary: string; createdAt?: number }): ResultInfo {
+    this.base = img; this.result = img; this.version++; this.views.delete('result');
+    const st = this.stats(img);
+    this.resultInfo = { width: img.w, height: img.h, channels: img.c, frames: meta.frames, mode: meta.mode, createdAt: meta.createdAt ?? Date.now(), summary: meta.summary, ...st };
+    return this.resultInfo;
+  }
+
+  // ---- retouch --------------------------------------------------------------------------------
+  /** Re-applies the stroke list to the untouched stack output. Returns strokes with the offsets that were used. */
+  setRetouch(strokes: RetouchStroke[]): { version: number; strokes: RetouchStroke[] } {
+    if (!this.base) throw new Error('There is no stacked image to retouch');
+    const out: RetouchStroke[] = [];
+    if (!strokes.length) this.result = this.base;
+    else { const copy = allocImg(this.base.w, this.base.h, this.base.c); copy.data.set(this.base.data); for (const s of strokes) { const r = applyStroke(copy, s); out.push({ ...s, dx: r.dx, dy: r.dy }); } this.result = copy; }
+    this.version++; this.views.delete('result'); return { version: this.version, strokes: out };
+  }
+
+  // ---- viewer ---------------------------------------------------------------------------------
+  private async view(src: string, path?: string): Promise<View> {
+    let v = this.views.get(src); if (v) return v;
+    let img: Img;
+    if (src === 'result') { if (!this.result) throw new Error('No stacked image yet'); img = this.result; }
+    else { if (!path) throw new Error('Unknown image source'); const r = await this.pool.run<DecodeResult>('decode', { path, demosaic: 'quality' }); img = r.img;
+      this.frameViewOrder = this.frameViewOrder.filter((s) => s !== src); this.frameViewOrder.push(src); while (this.frameViewOrder.length > 2) this.views.delete(this.frameViewOrder.shift()!); }
+    v = { img, levels: [img], version: this.version }; this.views.set(src, v); return v;
+  }
+  private level(v: View, l: number): Img { while (v.levels.length <= l) v.levels.push(binImg(v.levels[v.levels.length - 1], 2)); return v.levels[l]; }
+
+  async openView(src: string, path?: string): Promise<ViewInfo> {
+    const v = await this.view(src, path); let levels = 1; while (Math.max(v.img.w, v.img.h) / 2 ** (levels - 1) > TILE) levels++;
+    return { src, width: v.img.w, height: v.img.h, levels, tile: TILE, version: v.version };
+  }
+
+  /** One viewer tile as half-float RGBA. */
+  async tile(src: string, level: number, tx: number, ty: number, path?: string): Promise<{ width: number; height: number; data: ArrayBuffer }> {
+    const v = await this.view(src, path); const im = this.level(v, level); const x0 = tx * TILE, y0 = ty * TILE; const w = Math.min(TILE, im.w - x0), h = Math.min(TILE, im.h - y0);
+    if (w <= 0 || h <= 0) throw new Error('Tile outside the image');
+    const out = new Uint16Array(w * h * 4); const one = toHalf(1);
+    for (let y = 0; y < h; y++) { let i = ((y0 + y) * im.w + x0) * im.c, o = y * w * 4;
+      for (let x = 0; x < w; x++, i += im.c, o += 4) { out[o] = toHalf(im.data[i]); out[o + 1] = toHalf(im.data[i + (im.c > 1 ? 1 : 0)]); out[o + 2] = toHalf(im.data[i + (im.c > 2 ? 2 : 0)]); out[o + 3] = one; } }
+    return { width: w, height: h, data: out.buffer as ArrayBuffer };
+  }
+
+  /** Small linear RGB copy (float) for the histogram and pixel inspector. */
+  async proxy(src: string, maxSize: number, path?: string): Promise<{ width: number; height: number; data: ArrayBuffer }> {
+    const v = await this.view(src, path); let l = 0; while (Math.max(v.img.w, v.img.h) / 2 ** l > maxSize) l++;
+    const im = this.level(v, l); const out = new Float32Array(im.w * im.h * 3);
+    for (let i = 0, n = im.w * im.h; i < n; i++) for (let k = 0; k < 3; k++) out[i * 3 + k] = im.data[i * im.c + Math.min(k, im.c - 1)];
+    return { width: im.w, height: im.h, data: out.buffer as ArrayBuffer };
+  }
+
+  /** Writes a small display-ready JPEG of the current result (used for the recent-projects list). */
+  async resultThumb(id: string, adj: Adjustments): Promise<string> {
+    const px = await this.proxy('result', 720); const lin = new Float32Array(px.data); const n = px.width * px.height; const out = Buffer.alloc(n * 3); const p = adjustParams(adj); const tmp = [0, 0, 0];
+    for (let i = 0; i < n; i++) { applyAdjust(lin[i * 3], lin[i * 3 + 1], lin[i * 3 + 2], p, tmp); out[i * 3] = Math.round(tmp[0] * 255); out[i * 3 + 1] = Math.round(tmp[1] * 255); out[i * 3 + 2] = Math.round(tmp[2] * 255); }
+    const dir = join(this.cacheDir, 'projects'); await mkdir(dir, { recursive: true }); const file = join(dir, `${id.replace(/[^a-z0-9-]/gi, '')}-${Date.now()}.jpg`);
+    await sharp(out, { raw: { width: px.width, height: px.height, channels: 3 } }).jpeg({ quality: 86 }).toFile(file); return file;
+  }
+
+  // ---- export ---------------------------------------------------------------------------------
+  async exportImage(o: ExportOptions, adj: Adjustments, crop: Rect | null): Promise<{ path: string; width: number; height: number; bytes: number }> {
+    const src = this.result; if (!src) throw new Error('There is no stacked image to export');
+    const r = o.applyCrop && crop ? { x: Math.max(0, Math.round(crop.x)), y: Math.max(0, Math.round(crop.y)), w: Math.round(crop.w), h: Math.round(crop.h) } : { x: 0, y: 0, w: src.w, h: src.h };
+    r.w = Math.min(r.w, src.w - r.x); r.h = Math.min(r.h, src.h - r.y); if (r.w < 1 || r.h < 1) throw new Error('The crop area is empty');
+    const out = allocImg(r.w, r.h, 3);
+    for (let y = 0; y < r.h; y++) { let i = ((r.y + y) * src.w + r.x) * src.c, q = y * r.w * 3; for (let x = 0; x < r.w; x++, i += src.c, q += 3) { out.data[q] = src.data[i]; out.data[q + 1] = src.data[i + (src.c > 1 ? 1 : 0)]; out.data[q + 2] = src.data[i + (src.c > 2 ? 2 : 0)]; } }
+    const linear = o.format === 'tiff32' || o.format === 'fits';
+    if (!linear) { if (o.applyAdjustments) await this.pool.bands('adjust', { img: out.data, w: out.w, params: adjustParams(adj) }, out.h); else encodeSrgbInPlace(out); }
+    await writeExport(o.path, o.format, out, o.quality);
+    return { path: o.path, width: out.w, height: out.h, bytes: statSync(o.path).size };
+  }
+
+  // ---- project files --------------------------------------------------------------------------
+  /** Saves the project description as JSON and the stacked image (if any) beside it as raw 32-bit float data. */
+  async saveProject(path: string, project: Project): Promise<void> {
+    const body: Project = { ...project, result: this.resultInfo && project.result ? this.resultInfo : null, updatedAt: Date.now() };
+    await writeFile(path + '.tmp', JSON.stringify(body, null, 1)); const { rename } = await import('node:fs/promises'); await rename(path + '.tmp', path);
+    if (this.base && body.result) {
+      const img = this.base; const head = Buffer.alloc(16); head.write('SFR1', 0, 'latin1'); head.writeUInt32LE(img.w, 4); head.writeUInt32LE(img.h, 8); head.writeUInt32LE(img.c, 12);
+      const ws = createWriteStream(path + '.data.tmp'); const { done, failed } = watchStream(ws); ws.write(head); const step = 8 << 20;
+      for (let o = 0; o < img.data.byteLength; o += step) { const buf = Buffer.from(new Uint8Array(img.data.buffer, img.data.byteOffset + o, Math.min(step, img.data.byteLength - o))); if (!ws.write(buf)) await Promise.race([new Promise((r) => ws.once('drain', r)), failed]); }
+      ws.end(); await done; await rename(path + '.data.tmp', path + '.data');
+    }
+  }
+
+  async loadProject(path: string): Promise<{ project: Project; resultLoaded: boolean; warning?: string }> {
+    let project: Project; try { project = JSON.parse(await readFile(path, 'utf8')); } catch (e: any) { throw new Error(`The project file could not be read (${e?.message ?? e})`); }
+    if (project?.version !== 1 || !Array.isArray(project.frames)) throw new Error('This is not a StackFlow Studio project file');
+    this.base = null; this.result = null; this.resultInfo = null; this.views.clear(); this.version++;
+    let resultLoaded = false, warning: string | undefined;
+    if (project.result) {
+      const dataPath = path + '.data';
+      try {
+        const st = await stat(dataPath); const head = Buffer.alloc(16); const fh = await (await import('node:fs/promises')).open(dataPath, 'r'); await fh.read(head, 0, 16, 0); await fh.close();
+        const w = head.readUInt32LE(4), h = head.readUInt32LE(8), c = head.readUInt32LE(12);
+        if (head.toString('latin1', 0, 4) !== 'SFR1' || st.size !== 16 + w * h * c * 4) throw new Error('image data is incomplete');
+        const img = allocImg(w, h, c); const bytes = new Uint8Array(img.data.buffer); let o = 0;
+        for await (const chunk of createReadStream(dataPath, { start: 16, highWaterMark: 8 << 20 })) { bytes.set(chunk as Buffer, o); o += (chunk as Buffer).length; }
+        this.setResult(img, { mode: project.result.mode, frames: project.result.frames, summary: project.result.summary, createdAt: project.result.createdAt });
+        if (project.retouch?.length) this.setRetouch(project.retouch); resultLoaded = true; project.result = this.resultInfo;
+      } catch (e: any) { warning = `The stacked image could not be restored (${e?.message ?? e}). Stack again to recreate it.`; project.result = null; }
+    }
+    return { project, resultLoaded, warning };
+  }
+
+  /** The current stacked image (after retouching), for export and tests. */
+  resultImage(): Img | null { return this.result; }
+
+  resetResult(): void { this.base = null; this.result = null; this.resultInfo = null; this.views.delete('result'); this.version++; }
+
+  async destroy(): Promise<void> { this.stopStats(); await this.pool.destroy(); }
+}
+
+export async function ensureDir(p: string): Promise<void> { await mkdir(p, { recursive: true }); }

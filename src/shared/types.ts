@@ -1,0 +1,233 @@
+// Types shared by the engine, the main process and the UI.
+
+export type Mode = 'trails' | 'deepsky' | 'macro';
+export type FrameKind = 'light' | 'dark' | 'flat' | 'bias';
+export type Experience = 'beginner' | 'pro';
+
+export interface FrameMeta {
+  width: number;
+  height: number;
+  format: string; // "NEF", "JPEG", "FITS" ...
+  bitDepth?: number;
+  camera?: string;
+  iso?: number;
+  exposure?: number; // seconds
+  aperture?: number;
+  focal?: number;
+  time?: number; // epoch ms
+}
+
+export interface FrameQuality {
+  /** 0..100, relative to the other frames of the project (filled in by the UI). */
+  score?: number;
+  stars?: number;
+  fwhm?: number; // px, full-resolution
+  sharpness?: number; // mean gradient energy
+  background?: number; // median linear luminance 0..1
+  noise?: number;
+}
+
+export interface Detection {
+  id: string;
+  kind: 'airplane' | 'satellite';
+  /** Segment in full-resolution pixels. */
+  x0: number; y0: number; x1: number; y1: number;
+  width: number;
+  /** Peak difference over the background, in sigma. */
+  strength: number;
+  /** When false the detection is kept in the image (not masked). */
+  enabled: boolean;
+}
+
+export interface MaskStroke {
+  points: number[]; // x0,y0,x1,y1,... full-resolution px
+  radius: number;
+}
+
+export interface Frame {
+  id: string;
+  path: string;
+  name: string;
+  kind: FrameKind;
+  status: 'pending' | 'ready' | 'error';
+  error?: string;
+  meta?: FrameMeta;
+  thumb?: string; // file path of the cached thumbnail
+  quality?: FrameQuality;
+  flag: 'accepted' | 'rejected';
+  /** Set when the app (not the user) rejected the frame, with the reason. */
+  autoReason?: string;
+  detections?: Detection[];
+  masks?: MaskStroke[];
+}
+
+export interface TrailsSettings {
+  blend: 'lighten' | 'gapfill' | 'comet';
+  cometDecay: number; // 0.90..0.999 per frame
+  removeStreaks: boolean;
+  streakSigma: number; // detection threshold
+  streakMinLength: number; // fraction of the long edge, e.g. 0.03
+}
+
+export interface DeepSkySettings {
+  method: 'average' | 'trimmed' | 'sigma';
+  kappa: number;
+  transform: 'similarity' | 'affine';
+  interpolation: 'bilinear' | 'bicubic' | 'lanczos';
+  normalize: boolean;
+  referenceId?: string; // undefined = best frame
+  maxStars: number;
+  detectSigma: number;
+}
+
+export interface MacroSettings {
+  method: 'pyramid' | 'weighted';
+  align: boolean;
+  levels: number; // pyramid levels, 0 = auto
+  radius: number; // focus-measure smoothing radius (weighted method)
+  sharpPower: number; // contrast of the weights (weighted method)
+  matchExposure: boolean;
+}
+
+export interface CommonSettings {
+  demosaic: 'fast' | 'quality';
+  /** Reject frames automatically before stacking. */
+  autoReject: boolean;
+}
+
+export interface StackSettings {
+  common: CommonSettings;
+  trails: TrailsSettings;
+  deepsky: DeepSkySettings;
+  macro: MacroSettings;
+}
+
+export interface Adjustments {
+  exposure: number; // EV
+  contrast: number; // -1..1
+  blacks: number; // 0..0.5 linear black point
+  whites: number; // 0.05..1 linear white point
+  stretch: number; // 0..1 midtone stretch strength (0 = none)
+  saturation: number; // 0..2
+  temperature: number; // -1..1
+  tint: number; // -1..1
+}
+
+export interface Rect { x: number; y: number; w: number; h: number }
+
+export interface RetouchStroke {
+  tool: 'heal' | 'clone';
+  points: number[]; // x0,y0,... full-resolution px
+  radius: number;
+  /** Clone source offset (dx, dy) in px; for heal it is chosen automatically. */
+  dx: number;
+  dy: number;
+}
+
+export interface ResultInfo {
+  width: number;
+  height: number;
+  channels: number;
+  frames: number;
+  mode: Mode;
+  createdAt: number;
+  /** Per-channel median / MAD of the linear result (used for auto stretch). */
+  median: number[];
+  mad: number[];
+  summary: string;
+}
+
+export interface Project {
+  version: 1;
+  id: string;
+  name: string;
+  mode: Mode;
+  experience: Experience;
+  frames: Frame[];
+  settings: StackSettings;
+  adjustments: Adjustments;
+  crop: Rect | null;
+  retouch: RetouchStroke[];
+  result: ResultInfo | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface JobProgress {
+  jobId: string;
+  state: 'running' | 'done' | 'cancelled' | 'error';
+  stage: string;
+  stageIndex: number;
+  stageCount: number;
+  /** Frames finished in the current stage. */
+  done: number;
+  total: number;
+  /** Overall measured fraction 0..1 (work units finished / total work units). */
+  fraction: number;
+  accepted: number;
+  rejected: number;
+  airplanes: number;
+  satellites: number;
+  /** Seconds, from measured throughput; undefined until enough samples exist. */
+  eta?: number;
+  elapsed: number;
+  warnings: string[];
+  error?: string;
+  result?: ResultInfo;
+}
+
+export interface SysStats {
+  cpu: number; // 0..1 across all cores
+  ramUsed: number; // bytes, system
+  ramTotal: number;
+  engineRss: number; // bytes, engine process
+  gpu?: { name: string; util: number; vramUsed: number; vramTotal: number };
+}
+
+export interface SysInfo {
+  cpuModel: string;
+  threads: number;
+  ramTotal: number;
+  platform: string;
+  gpus: { name: string; vramTotal?: number }[];
+  /** How stacking math is executed in this build. */
+  compute: { device: 'cpu'; threads: number; gpuCompute: false; gpuNote: string };
+}
+
+export interface ExportOptions {
+  path: string;
+  format: 'tiff16' | 'tiff32' | 'png16' | 'jpeg' | 'fits';
+  quality: number; // JPEG 1..100
+  applyAdjustments: boolean;
+  applyCrop: boolean;
+}
+
+export interface ViewInfo { src: string; width: number; height: number; levels: number; tile: number; version: number }
+
+export interface Settings {
+  theme: 'system' | 'light' | 'dark';
+  reducedMotion: 'system' | 'on' | 'off';
+  reducedTransparency: boolean;
+  experience: Experience;
+  threads: number; // 0 = auto
+  memoryGb: number; // 0 = auto
+  exportFormat: ExportOptions['format'];
+  lastDir?: string;
+  recent: { path: string; name: string; mode: Mode; thumb?: string; updatedAt: number }[];
+}
+
+export const RAW_EXT = ['nef', 'nrw', 'cr2', 'cr3', 'crw', 'arw', 'srf', 'sr2', 'raf', 'rw2', 'orf', 'dng', 'pef', 'srw', 'x3f', 'erf', 'kdc', 'dcr', 'mos', 'iiq', '3fr', 'rwl', 'mrw'];
+export const FITS_EXT = ['fits', 'fit', 'fts'];
+export const BITMAP_EXT = ['jpg', 'jpeg', 'png', 'tif', 'tiff', 'webp'];
+export const IMAGE_EXT = [...BITMAP_EXT, ...FITS_EXT, ...RAW_EXT];
+
+export const defaultAdjustments = (): Adjustments => ({
+  exposure: 0, contrast: 0, blacks: 0, whites: 1, stretch: 0, saturation: 1, temperature: 0, tint: 0,
+});
+
+export const defaultSettings = (): StackSettings => ({
+  common: { demosaic: 'quality', autoReject: true },
+  trails: { blend: 'lighten', cometDecay: 0.97, removeStreaks: true, streakSigma: 6, streakMinLength: 0.03 },
+  deepsky: { method: 'trimmed', kappa: 2.5, transform: 'similarity', interpolation: 'bicubic', normalize: true, maxStars: 200, detectSigma: 5 },
+  macro: { method: 'pyramid', align: true, levels: 0, radius: 4, sharpPower: 4, matchExposure: true },
+});

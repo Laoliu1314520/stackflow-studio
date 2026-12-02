@@ -1,0 +1,82 @@
+// Whole-frame tasks. They run inside worker threads (or inline when the pool has no workers).
+import sharp from 'sharp';
+import { mkdir } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import type { FrameMeta, FrameQuality } from '../shared/types';
+import { autoStretch, mtf, stretchToMtf } from '../shared/adjust';
+import { decodeImage, decodePreview } from './decode';
+import { binImg, binPlane, encodeLut, luminance, maxPoolPlane, robustStats, type Img } from './image';
+import { kernels } from './kernels';
+import { detectStars, type StarField } from './stars';
+
+export interface TaskResult<T = any> { value: T; transfer?: ArrayBuffer[] }
+
+/** Encodes a linear image to 8-bit sRGB, optionally with an automatic stretch for scene-linear sources. */
+export function toDisplay8(img: Img, stretch: boolean): Buffer {
+  const { w, h, c, data } = img; const out = Buffer.alloc(w * h * 3); const lut = encodeLut();
+  let black = 0, m = 0.5;
+  if (stretch) { const l = luminance(img); const st = robustStats(l); const a = autoStretch([st.median], [st.mad]); black = a.blacks; m = stretchToMtf(a.stretch); }
+  for (let i = 0, n = w * h; i < n; i++) for (let k = 0; k < 3; k++) {
+    let v = data[i * c + Math.min(k, c - 1)]; if (stretch) v = mtf((v - black) / (1 - black), m);
+    out[i * 3 + k] = lut[v <= 0 ? 0 : v >= 1 ? 4096 : (v * 4096) | 0];
+  }
+  return out;
+}
+
+export interface AnalyzeArgs { path: string; thumbPath: string; thumbSize: number }
+export interface AnalyzeResult { meta: FrameMeta; quality: FrameQuality; thumb: string }
+
+/** Thumbnail + quality metrics from a reduced-size decode. */
+async function analyze(a: AnalyzeArgs): Promise<TaskResult<AnalyzeResult>> {
+  const { img, meta, linearSource } = await decodePreview(a.path, 1600);
+  const f = Math.max(1, Math.ceil(Math.max(img.w, img.h) / a.thumbSize)); const small = binImg(img, f);
+  await mkdir(dirname(a.thumbPath), { recursive: true });
+  await sharp(toDisplay8(small, linearSource), { raw: { width: small.w, height: small.h, channels: 3 } }).jpeg({ quality: 84 }).toFile(a.thumbPath);
+  const lum = luminance(img); const field = detectStars(lum, img.w, img.h, { sigma: 5, max: 400 });
+  const scale = meta.width / img.w; const fw = field.stars.map((s) => s.fwhm).sort((p, q) => p - q);
+  // Sharpness: mean of the strongest 2% of the focus measure (robust to large out-of-focus areas).
+  const smlBuf = new Float32Array(img.w * img.h); kernels.sml({ src: lum, dst: smlBuf, w: img.w, h: img.h }, 0, img.h);
+  const sorted = smlBuf.slice().sort(); const top = Math.max(1, Math.floor(sorted.length * 0.02)); let acc = 0; for (let i = sorted.length - top; i < sorted.length; i++) acc += sorted[i];
+  const quality: FrameQuality = { stars: field.stars.length, fwhm: fw.length ? fw[fw.length >> 1] * scale : undefined, background: field.background, noise: field.noise, sharpness: acc / top };
+  return { value: { meta, quality, thumb: a.thumbPath } };
+}
+
+export interface DecodeArgs {
+  path: string; demosaic: 'fast' | 'quality';
+  dark?: Float32Array; flat?: Float32Array; calibW?: number; calibH?: number;
+  /** Max-pooled luminance proxy with this long edge (streak detection). */
+  streakProxy?: number;
+  /** Box-binned luminance proxy with this long edge (alignment of focus stacks). */
+  alignProxy?: number;
+  stars?: { sigma: number; max: number };
+  stats?: boolean;
+}
+export interface Proxy { data: Float32Array; w: number; h: number; f: number }
+export interface DecodeResult { img: Img; meta: FrameMeta; streakProxy?: Proxy; alignProxy?: Proxy; field?: StarField; median?: number[]; sigma?: number[]; lumMedian?: number; lumSigma?: number }
+
+async function decode(a: DecodeArgs): Promise<TaskResult<DecodeResult>> {
+  const { img, meta } = await decodeImage(a.path, { demosaic: a.demosaic });
+  if (a.dark || a.flat) {
+    if (a.calibW !== img.w || a.calibH !== img.h) throw new Error(`Calibration frames are ${a.calibW}×${a.calibH} but this frame is ${img.w}×${img.h}`);
+    kernels.calib({ img: img.data, dark: a.dark, flat: a.flat, w: img.w, c: img.c }, 0, img.h);
+  }
+  const res: DecodeResult = { img, meta }; const transfer: ArrayBuffer[] = [];
+  if (a.streakProxy || a.alignProxy || a.stars || a.stats) {
+    const lum = luminance(img); const long = Math.max(img.w, img.h);
+    if (a.streakProxy) { const f = Math.max(1, Math.ceil(long / a.streakProxy)); const p = maxPoolPlane(lum, img.w, img.h, f); const data = f === 1 ? p.data.slice() : p.data; res.streakProxy = { ...p, data, f }; transfer.push(data.buffer as ArrayBuffer); }
+    if (a.alignProxy) { const f = Math.max(1, Math.ceil(long / a.alignProxy)); const p = binPlane(lum, img.w, img.h, f); const data = f === 1 ? p.data.slice() : p.data; res.alignProxy = { ...p, data, f }; transfer.push(data.buffer as ArrayBuffer); }
+    if (a.stars) {
+      // Detect on a 2x binned plane for large frames: faster, and noise is halved; centroids stay sub-pixel.
+      const f = long > 3000 ? 2 : 1; const p = binPlane(lum, img.w, img.h, f); const field = detectStars(p.data, p.w, p.h, a.stars);
+      if (f > 1) for (const s of field.stars) { s.x = s.x * f + (f - 1) / 2; s.y = s.y * f + (f - 1) / 2; s.fwhm *= f; }
+      res.field = field;
+    }
+    if (a.stats) {
+      const st = robustStats(lum); res.lumMedian = st.median; res.lumSigma = st.sigma; res.median = []; res.sigma = [];
+      for (let k = 0; k < img.c; k++) { const s = robustStats(img.data, img.data.length, k, img.c); res.median.push(s.median); res.sigma.push(s.sigma); }
+    }
+  }
+  return { value: res, transfer };
+}
+
+export const tasks: Record<string, (a: any) => Promise<TaskResult>> = { analyze, decode };

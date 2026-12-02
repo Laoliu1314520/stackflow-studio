@@ -1,0 +1,64 @@
+// Settings, export and keyboard-shortcut dialogs.
+import { useEffect, useState } from 'react';
+import type { ExportOptions } from '../shared/types';
+import { sf } from './api';
+import { AnimatedSegmentedControl, GlassDropdown, GlassModal, GlassSlider, GlassToggle, LiquidGlassButton } from './glass';
+import { useApp } from './store';
+
+export const SHORTCUTS: [string, string][] = [
+  ['Import photographs', 'Ctrl+I'], ['Open project', 'Ctrl+O'], ['Save project / Save as', 'Ctrl+S / Ctrl+Shift+S'], ['Export image', 'Ctrl+E'], ['Stack', 'Ctrl+Enter'], ['Cancel stacking, close dialog, leave tool', 'Esc'],
+  ['Undo / Redo', 'Ctrl+Z / Ctrl+Y'], ['Previous / next frame', '← / →'], ['Accept / reject selected frame', 'P / X'], ['Show frame or result', 'R'], ['Compare frame with result', 'B'], ['Pixel inspector', 'I'],
+  ['Pan, Crop, Mask, Heal, Clone', 'H, C, M, J, S'], ['Brush smaller / larger', '[ / ]'], ['Zoom in / out', '+ / −'], ['Fit to window / actual pixels', 'F / 1'], ['Pan while another tool is active', 'Hold Space'], ['Hide or show all panels', 'Tab'], ['Settings', 'Ctrl+,'],
+];
+
+export function SettingsDialog() {
+  const s = useApp(); const st = s.settings; const open = s.modal === 'settings'; const [threads, setThreads] = useState(st.threads); const [mem, setMem] = useState(st.memoryGb);
+  useEffect(() => { if (open) { setThreads(st.threads); setMem(st.memoryGb); } }, [open]);
+  const cores = navigator.hardwareConcurrency || 8; const ramGb = s.sys ? Math.round(s.sys.ramTotal / 2 ** 30) : 16; const perfChanged = threads !== st.threads || mem !== st.memoryGb; const running = s.job?.state === 'running';
+  const applyPerf = async () => { await s.setSettings({ threads, memoryGb: mem }); await sf.restartEngine(); };
+  return (
+    <GlassModal open={open} title="Settings" onClose={() => s.set({ modal: null })}>
+      <div className="section-title">Appearance</div>
+      <div className="row"><div className="name">Theme</div><AnimatedSegmentedControl label="Theme" value={st.theme} onChange={(theme) => s.setSettings({ theme })} options={[{ value: 'system', label: 'System' }, { value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }]} /></div>
+      <div className="row"><div><div className="name">Motion</div><div className="hint">Reduced motion replaces springs and transitions with instant changes.</div></div><AnimatedSegmentedControl label="Motion" value={st.reducedMotion} onChange={(reducedMotion) => s.setSettings({ reducedMotion })} options={[{ value: 'system', label: 'System' }, { value: 'off', label: 'Full' }, { value: 'on', label: 'Reduced' }]} /></div>
+      <GlassToggle label="Reduce transparency" hint="Solid panels instead of blurred glass. Also lighter on integrated graphics." checked={st.reducedTransparency} onChange={(reducedTransparency) => s.setSettings({ reducedTransparency })} />
+      <div className="section-title">New projects</div>
+      <div className="row"><div><div className="name">Start in</div><div className="hint">Beginner chooses every parameter for you. You can switch at any time.</div></div><AnimatedSegmentedControl label="Default experience" value={st.experience} onChange={(experience) => s.setSettings({ experience })} options={[{ value: 'beginner', label: 'Beginner' }, { value: 'pro', label: 'Professional' }]} /></div>
+      <div className="section-title">Processing</div>
+      <GlassSlider label="Worker threads" value={threads} min={0} max={cores} step={1} format={(v) => (v === 0 ? `Automatic (${Math.max(1, cores - 1)})` : String(v))} onChange={(v) => setThreads(Math.round(v))} />
+      <GlassSlider label="Memory for stacking" value={mem} min={0} max={Math.max(4, ramGb - 4)} step={1} format={(v) => (v === 0 ? `Automatic (${Math.max(1.5, ramGb * 0.45).toFixed(0)} GB)` : `${v} GB`)} onChange={(v) => setMem(Math.round(v))} />
+      {perfChanged && <div className="row"><div className="hint">{running ? 'Finish or cancel the running stack before applying.' : 'Applying restarts the processing engine. The stacked image must then be recreated.'}</div><LiquidGlassButton size="sm" variant="primary" disabled={running} onClick={applyPerf}>Apply</LiquidGlassButton></div>}
+      <div className="note num" style={{ marginTop: 8 }}>
+        {s.sys && <div>Processor: {s.sys.cpuModel}. Memory: {ramGb} GB.</div>}
+        <div>Display GPU: {s.displayGpu || 'unknown'}.</div>
+        <div style={{ marginTop: 6 }}>GPU selection is not available: {s.sys?.compute.gpuNote ?? 'stacking runs on the CPU in this version.'}</div>
+      </div>
+      <div className="section-title">Keyboard</div>
+      <LiquidGlassButton size="sm" onClick={() => s.set({ modal: 'shortcuts' })}>Show keyboard shortcuts</LiquidGlassButton>
+    </GlassModal>
+  );
+}
+
+export function ShortcutsDialog() {
+  const s = useApp();
+  return <GlassModal open={s.modal === 'shortcuts'} title="Keyboard shortcuts" onClose={() => s.set({ modal: null })}><div className="kbd-list">{SHORTCUTS.map(([a, k]) => [<span key={a}>{a}</span>, <kbd key={a + 'k'}>{k}</kbd>])}</div></GlassModal>;
+}
+
+export function ExportDialog() {
+  const s = useApp(); const p = s.project; const open = s.modal === 'export'; const [format, setFormat] = useState<ExportOptions['format']>(s.settings.exportFormat); const [quality, setQuality] = useState(92); const [adj, setAdj] = useState(true); const [crop, setCrop] = useState(true);
+  useEffect(() => { if (open) setFormat(s.settings.exportFormat); }, [open]);
+  if (!p?.result) return <GlassModal open={open} title="Export image" onClose={() => s.set({ modal: null })}><p className="hint">Stack your frames first. The stacked image can then be exported.</p></GlassModal>;
+  const linear = format === 'tiff32' || format === 'fits'; const w = crop && p.crop ? p.crop.w : p.result.width, h = crop && p.crop ? p.crop.h : p.result.height;
+  const about: Record<ExportOptions['format'], string> = { tiff16: '16 bits per channel, sRGB, with an embedded colour profile. The usual choice for further editing.', tiff32: '32-bit floating point, linear light. The untouched stack data for processing in other software.', png16: '16 bits per channel, sRGB, lossless.', jpeg: '8 bits per channel, sRGB. For sharing.', fits: '32-bit floating point, linear light, RGB planes. For astronomy software.' };
+  return (
+    <GlassModal open={open} title="Export image" onClose={() => s.set({ modal: null })} width={520}
+      footer={<><LiquidGlassButton onClick={() => s.set({ modal: null })}>Cancel</LiquidGlassButton><LiquidGlassButton variant="primary" data-testid="export-go" onClick={() => s.exportImage({ format, quality, applyAdjustments: adj, applyCrop: crop })}>Export…</LiquidGlassButton></>}>
+      <GlassDropdown label="Format" value={format} onChange={setFormat} options={[{ value: 'tiff16', label: 'TIFF, 16-bit' }, { value: 'tiff32', label: 'TIFF, 32-bit float (linear)' }, { value: 'png16', label: 'PNG, 16-bit' }, { value: 'jpeg', label: 'JPEG' }, { value: 'fits', label: 'FITS, 32-bit float (linear)' }]} />
+      <p className="hint">{about[format]}</p>
+      {format === 'jpeg' && <GlassSlider label="Quality" value={quality} min={50} max={100} step={1} format={(v) => String(Math.round(v))} onChange={setQuality} />}
+      <GlassToggle label="Apply tone adjustments" hint={linear ? 'Linear formats always contain the unadjusted stack data.' : 'Exposure, stretch, contrast and colour as shown on screen.'} checked={adj && !linear} disabled={linear} onChange={setAdj} />
+      <GlassToggle label="Apply crop" hint={p.crop ? undefined : 'No crop is set.'} checked={crop && !!p.crop} disabled={!p.crop} onChange={setCrop} />
+      <div className="note num" style={{ marginTop: 8 }}>Output size: {Math.round(w)} × {Math.round(h)} pixels.</div>
+    </GlassModal>
+  );
+}
