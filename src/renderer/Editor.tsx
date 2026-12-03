@@ -131,7 +131,7 @@ function ProcessingHud() {
   const s = useApp(); const j = s.job; const st = s.stats; if (!j || j.state !== 'running') return null; const trails = j.airplanes + j.satellites;
   return (
     <GlassCard raised className="hud dense" initial={{ opacity: 0, y: 18, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 10 }} transition={SPRING.panel} data-testid="hud" onPointerDown={(e) => e.stopPropagation()}>
-      <div><h3>{j.stage}</h3><div className="sub num">Step {Math.max(1, j.stageIndex)} of {Math.max(j.stageCount, j.stageIndex, 1)}{j.total ? `, frame ${Math.min(j.done + 1, j.total)} of ${j.total}` : ''}</div></div>
+      <div><h3>{s.cancelling ? 'Cancelling' : j.stage}</h3><div className="sub num">Step {Math.max(1, j.stageIndex)} of {Math.max(j.stageCount, j.stageIndex, 1)}{j.total ? `, frame ${Math.min(j.done + 1, j.total)} of ${j.total}` : ''}</div></div>
       <GlassProgressBar value={j.fraction} label="Stacking progress" />
       <div className="stat-grid">
         <div className="stat"><span className="k">Elapsed</span><span className="v">{time(j.elapsed)}</span></div>
@@ -139,12 +139,12 @@ function ProcessingHud() {
         <div className="stat"><span className="k">Frames used</span><span className="v">{j.accepted}{j.rejected ? <span className="muted"> , {j.rejected} left out</span> : null}</span></div>
         <div className="stat"><span className="k">Trails found</span><span className="v">{trails ? `${j.airplanes} airplane, ${j.satellites} satellite` : '0'}</span></div>
         {st && <div className="stat"><span className="k">CPU</span><span className="v">{Math.round(st.cpu * 100)}%</span><div className="meter"><i style={{ width: `${st.cpu * 100}%` }} /></div></div>}
-        {st && <div className="stat"><span className="k">Memory</span><span className="v">{gb(st.ramUsed)} <span className="muted">of {gb(st.ramTotal)}</span></span><div className="meter"><i style={{ width: `${(st.ramUsed / st.ramTotal) * 100}%` }} /></div></div>}
+        {st && <div className="stat" data-testid="hud-memory" title={`StackFlow Studio's processing engine uses ${gb(st.engineRss ?? 0)}. In total ${gb(st.ramUsed)} of the computer's ${gb(st.ramTotal)} are in use, by all programs.`}><span className="k">Memory, this app</span><span className="v">{gb(st.engineRss ?? 0)}</span><span className="v2">All programs: {(st.ramUsed / 2 ** 30).toFixed(1)} of {gb(st.ramTotal)}</span><div className="meter two"><i style={{ width: `${(st.ramUsed / st.ramTotal) * 100}%` }} /><b style={{ width: `${((st.engineRss ?? 0) / st.ramTotal) * 100}%` }} /></div></div>}
         {st?.gpu && <div className="stat"><span className="k">GPU</span><span className="v">{Math.round(st.gpu.util * 100)}%</span><div className="meter"><i style={{ width: `${st.gpu.util * 100}%` }} /></div></div>}
         {st?.gpu && <div className="stat"><span className="k">Video memory</span><span className="v">{gb(st.gpu.vramUsed)} <span className="muted">of {gb(st.gpu.vramTotal)}</span></span><div className="meter"><i style={{ width: `${(st.gpu.vramUsed / st.gpu.vramTotal) * 100}%` }} /></div></div>}
       </div>
       {j.warnings.length > 0 && <div className="warns scroll">{j.warnings.slice(-30).map((w, i) => <div key={i}>{w}</div>)}</div>}
-      <LiquidGlassButton block onClick={s.cancelStack} tip="Stops after the current frame. Your project is not changed." kbd="Esc" data-testid="cancel">Cancel</LiquidGlassButton>
+      <LiquidGlassButton block disabled={s.cancelling} onClick={s.cancelStack} tip="Stops at once. Your project and your previous result are not changed." kbd="Esc" data-testid="cancel">{s.cancelling ? 'Cancelling…' : 'Cancel'}</LiquidGlassButton>
     </GlassCard>
   );
 }

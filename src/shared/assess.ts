@@ -5,7 +5,15 @@ import type { Frame, FrameAssessment, FrameIssue, Mode } from './types';
 const med = (v: number[]): number => { const s = v.filter((x) => Number.isFinite(x)).sort((a, b) => a - b); return s.length ? s[s.length >> 1] : 0; };
 const pct = (v: number): string => `${Math.round(v * 100)}%`;
 
-export function assessFrames(frames: Frame[], mode: Mode): Map<string, FrameAssessment> {
+/** What a trail found in a frame means for it: the frame is left out, only the trail is erased, the stacking method removes it, or trails are not looked at. */
+export type TrailPolicy = 'reject' | 'erase' | 'flag' | 'off';
+export function trailText(f: Frame): string | null {
+  const on = (f.detections ?? []).filter((d) => d.enabled); if (!on.length) return null; const planes = on.filter((d) => d.kind === 'airplane').length, sats = on.length - planes;
+  const part = (n: number, what: string) => (n === 0 ? '' : n === 1 ? `${what} trail` : `${n} ${what} trails`); const t = [part(planes, 'airplane'), part(sats, 'satellite')].filter(Boolean).join(' and ');
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+export function assessFrames(frames: Frame[], mode: Mode, opts: { trails?: TrailPolicy } = {}): Map<string, FrameAssessment> {
   const out = new Map<string, FrameAssessment>(); const lights = frames.filter((f) => f.kind === 'light' && f.status === 'ready' && f.quality); if (!lights.length) return out;
   const q = (f: Frame) => f.quality!; const enough = lights.length >= 4;
   const mStars = med(lights.map((f) => q(f).stars ?? 0)), mFwhm = med(lights.map((f) => q(f).fwhm ?? NaN)), mBg = med(lights.map((f) => q(f).background ?? NaN)), mNoise = med(lights.map((f) => q(f).noise ?? NaN)),
@@ -44,6 +52,8 @@ export function assessFrames(frames: Frame[], mode: Mode): Map<string, FrameAsse
     if (mode === 'macro') base = Math.min(1, (m.sharpness ?? 0) / maxSharp);
     else { const sN = mStars ? Math.min(1, stars / mStars) : 1; const w = m.fwhm && Number.isFinite(minFwhm) ? Math.min(1, minFwhm / m.fwhm) : 1; base = mode === 'deepsky' ? 0.5 * sN + 0.5 * w : sN; }
     let score = 100 * base; for (const is of issues) score = is.severity === 'reject' ? Math.min(score, 25) : score - 12;
+    const tr = opts.trails && opts.trails !== 'off' ? trailText(f) : null;
+    if (tr) { if (opts.trails === 'reject') issues.unshift({ code: 'trail', severity: 'reject', text: tr }); else issues.push({ code: 'trail', severity: 'warn', text: opts.trails === 'erase' ? `${tr}: erased from this frame when stacking` : `${tr}: removed by outlier rejection when stacking` }); }
     out.set(f.id, { score: Math.max(0, Math.min(100, Math.round(score))), issues });
   });
   return out;

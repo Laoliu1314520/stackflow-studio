@@ -3,9 +3,9 @@ import { FileText, GitCompareArrows, Plane, RotateCcw, Satellite, SlidersHorizon
 import { useEffect, useRef } from 'react';
 import { adjustParams, applyAdjust } from '../shared/adjust';
 import { defaultAdjustments, type Adjustments, type FrameKind, type Mode, type StackSettings } from '../shared/types';
-import { GlassDropdown, GlassMenuButton, GlassSlider, GlassToggle, LiquidGlassButton, type MenuItem } from './glass';
+import { GlassDropdown, GlassMenuButton, GlassSlider, GlassToggle, LiquidGlassButton, type MenuItem, AnimatedSegmentedControl } from './glass';
 import { BUILTIN_PRESETS, presetMatches, type Preset } from '../shared/presets';
-import { hms, MODES, useApp } from './store';
+import { hms, MODES, needsScan, trailPolicy, useApp } from './store';
 import { useProxy } from './Viewer';
 
 const pct = (v: number) => `${Math.round(v * 100)}%`;
@@ -79,8 +79,10 @@ function alternatives(mode: Mode, st: StackSettings): { label: string; mut: (s: 
 export function StackPanel() {
   const s = useApp(); const p = s.project!; const st = p.settings; const lights = p.frames.filter((f) => f.kind === 'light'); const accepted = lights.filter((f) => f.flag === 'accepted' && f.status !== 'error').length; const pending = lights.filter((f) => f.status === 'pending').length;
   const running = s.job?.state === 'running'; const pro = p.experience === 'pro'; const unit = MODES[p.mode].unit;
+  const policy = trailPolicy(p); const withTrails = lights.filter((f) => f.status === 'ready' && (f.detections ?? []).some((d) => d.enabled)); const unscanned = !s.scan && needsScan(p);
+  const leftOutForTrails = lights.filter((f) => f.flag === 'rejected' && /trail/i.test(f.autoReason ?? '')).length;
   const auto: Record<string, string[]> = {
-    trails: ['Every exposure is blended with a lighten (maximum) blend; areas that do not change are averaged, which keeps the sky and foreground clean.', 'Airplane and satellite trails are found by comparing each exposure with its neighbours, then masked.', 'Sky brightness is equalised, and exposures spoiled by stray light are left out.'],
+    trails: ['Every exposure is compared with its neighbours to find airplane and satellite trails. This happens as soon as the files are read, and the library shows which exposures have one.', st.trails.trailFrames === 'erase' ? 'Exposures with a trail are kept; only the trail is erased from them.' : 'Exposures with a trail are rejected and left out of the stack.', 'The accepted exposures are blended with a lighten (maximum) blend; areas that do not change are averaged, which keeps the sky and foreground clean.', 'Sky brightness is equalised, and exposures spoiled by stray light are left out.'],
     deepsky: ['The best-scoring frame becomes the alignment reference.', 'Stars are matched in every frame; frames are shifted and rotated into place.', 'The brightest and darkest value of every pixel are discarded before averaging, which removes satellite trails and hot pixels.', 'Blurred, trailed, clouded and duplicate frames are left out — the library says why for each.'],
     macro: ['Each slice is aligned to the previous one, correcting drift and focus breathing.', 'Slices are fused with a Laplacian pyramid so every detail comes from its sharpest slice, with halos suppressed.', 'Slices blurred by movement are left out, and the border that not every slice covers is cropped.'],
   };
@@ -89,8 +91,18 @@ export function StackPanel() {
   const presetItems: MenuItem[] = [...presets.map((x): MenuItem => ({ label: x.name, hint: x.description, active: x === activePreset, onSelect: () => s.applyPreset(x) })), { label: '', separator: true }, { label: 'Save current settings as a preset…', onSelect: () => s.set({ modal: 'preset' }) }];
   return (
     <div className="side-body scroll">
-      <LiquidGlassButton variant="primary" size="lg" block disabled={running || accepted < 2 || pending > 0} onClick={s.startStack} tip="Stack the accepted frames" kbd="Ctrl+Enter" data-testid="stack-button"><Sparkles />{pro ? 'Stack' : 'Auto Stack'}</LiquidGlassButton>
-      <p className="hint num" style={{ margin: '10px 2px 2px' }}>{lights.length === 0 ? `Import ${unit} to begin.` : pending ? `Reading files: ${lights.length - pending} of ${lights.length} ready.` : `${accepted} of ${lights.length} ${unit} will be used.`}</p>
+      <LiquidGlassButton variant="primary" size="lg" block disabled={running || accepted < 2 || pending > 0 || !!s.scan} onClick={s.startStack} tip="Stack the accepted frames" kbd="Ctrl+Enter" data-testid="stack-button"><Sparkles />{pro ? 'Stack' : 'Auto Stack'}</LiquidGlassButton>
+      <p className="hint num" style={{ margin: '10px 2px 2px' }} data-testid="stack-hint">{lights.length === 0 ? `Import ${unit} to begin.` : pending ? `Reading files: ${lights.length - pending} of ${lights.length} ready.` : s.scan ? `Looking for airplane and satellite trails: ${s.scan.done} of ${s.scan.total} checked, ${s.scan.withTrails} with a trail.` : `${accepted} of ${lights.length} ${unit} will be used.`}</p>
+      {policy !== 'off' && !pending && !s.scan && lights.length >= 2 && (
+        <div className="note" style={{ marginTop: 8 }} data-testid="trail-status">
+          {unscanned ? 'The frames have not been checked for trails yet.' : withTrails.length === 0 ? 'No airplane or satellite trails were found in these frames.'
+            : <><strong style={{ color: 'var(--ink)', fontWeight: 550 }}>{withTrails.length} of {lights.length} {unit} {withTrails.length === 1 ? 'has' : 'have'} an airplane or satellite trail.</strong> {policy === 'reject' ? (p.settings.common.autoReject ? 'They are rejected and will not be stacked. Press P on one to use it anyway.' : 'Automatic rejection is off, so they will be stacked as they are.') : policy === 'erase' ? 'The trails are erased; the exposures are kept.' : 'Outlier rejection removes the trails while stacking.'} The Artifacts tab lists every trail.</>}
+          {p.mode === 'trails' && st.trails.removeStreaks && (
+            <div style={{ marginTop: 8 }}>
+              <AnimatedSegmentedControl label="Exposures with a trail" value={st.trails.trailFrames ?? 'reject'} onChange={(v: 'reject' | 'erase') => s.setStack((x) => { x.trails.trailFrames = v; })} options={[{ value: 'reject', label: 'Reject the exposure', tip: 'The whole exposure is left out. The star trails get a short gap where it would have been.' }, { value: 'erase', label: 'Erase only the trail', tip: 'The exposure is kept and only the trail is removed from it. No gaps in the star trails.' }]} />
+              <div className="hint" style={{ marginTop: 6 }}>{(st.trails.trailFrames ?? 'reject') === 'reject' ? 'Rejecting leaves a short gap in every star trail for each exposure left out.' : 'Erasing keeps every exposure, so the star trails stay unbroken.'}</div>
+            </div>)}
+        </div>)}
       {s.smart && !s.smart.pending && (
         <div className="smart" data-testid="smart">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}><strong>Recognised as {MODES[p.mode].title}</strong><LiquidGlassButton size="sm" variant="ghost" onClick={() => s.set({ smart: null })}>Dismiss</LiquidGlassButton></div>
@@ -107,6 +119,7 @@ export function StackPanel() {
             <LiquidGlassButton size="sm" onClick={() => s.set({ modal: 'report' })} data-testid="open-report"><FileText />Report</LiquidGlassButton>
             <GlassMenuButton size="sm" disabled={running} tip="Stack the same frames another way and compare side by side" data-testid="compare-method" items={alternatives(p.mode, st).map((a): MenuItem => ({ label: a.label, onSelect: () => void s.stackAlt(a.label, a.mut) }))}><GitCompareArrows />Compare a method</GlassMenuButton>
           </div>
+          {p.mode === 'trails' && leftOutForTrails > 0 && <div style={{ marginTop: 6 }} data-testid="trail-gaps">{leftOutForTrails} exposure{leftOutForTrails === 1 ? ' with a trail was' : 's with a trail were'} left out. If the gaps this leaves in the star trails bother you, choose “Erase only the trail” above and stack again.</div>}
           {s.job?.state === 'done' && s.job.warnings.length > 0 && <div style={{ color: 'var(--warn)', marginTop: 6 }}>{s.job.warnings.slice(0, 6).map((w, i) => <div key={i}>{w}</div>)}{s.job.warnings.length > 6 && <div>and {s.job.warnings.length - 6} more</div>}</div>}
         </div>)}
       {!pro && (<><div className="section-title">What Auto Stack does</div><ul style={{ paddingLeft: 18, display: 'grid', gap: 6 }} className="hint">{auto[p.mode].map((t) => <li key={t}>{t}</li>)}</ul>

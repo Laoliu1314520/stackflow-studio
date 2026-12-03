@@ -3,7 +3,7 @@ import { create } from 'zustand';
 import { autoStretch } from '../shared/adjust';
 import { applyPreset, type Preset } from '../shared/presets';
 import { adjustSelfTest } from './selftest';
-import { assessFrames, classifyFrames } from '../shared/assess';
+import { assessFrames, type TrailPolicy, classifyFrames } from '../shared/assess';
 import { defaultAdjustments, defaultSettings, withCurrentDefaults, type Adjustments, type BackgroundSettings, type ExportOptions, type Frame, type FrameAssessment, type FrameKind, type JobProgress, type MaskStroke, type Mode, type Project, type Rect, type ResultInfo, type RetouchStroke, type Settings, type StackSettings, type SysInfo, type SysStats } from '../shared/types';
 import { engine, sf, type AutosaveEntry } from './api';
 import { bumpHistory } from './historygen';
@@ -29,6 +29,10 @@ export interface State {
   alt: { info: ResultInfo; label: string; settings: StackSettings } | null; compareAlt: boolean;
   /** What smart import recognised, shown until the user dismisses it. */
   smart: { reasons: string[]; pending: boolean } | null; autosaves: AutosaveEntry[];
+  /** Progress of the trail scan, while one runs. */
+  scan: { done: number; total: number; withTrails: number } | null;
+  /** Cancel was pressed; the engine is stopping. */
+  cancelling: boolean;
   setMode(mode: Mode): void; smartImport(paths?: string[]): Promise<void>; setBackground(bg: BackgroundSettings): Promise<void>; stackAlt(label: string, mut: (s: StackSettings) => void): Promise<void>; useAlt(): Promise<void>; dropAlt(): void;
   saveReport(): Promise<void>; recover(id: string): Promise<void>; discardAutosave(id: string): Promise<void>;
   init(): Promise<void>; setSettings(p: Partial<Settings>): Promise<void>; toast(kind: Toast['kind'], text: string, action?: Toast['action']): void; dismiss(id: number): void;
@@ -36,24 +40,40 @@ export interface State {
   select(id: string | null): void; step(delta: number): void; setFlag(ids: string[], flag: Frame['flag']): void; toggleDetection(frameId: string, detId: string): void; addMask(frameId: string, s: MaskStroke): void; clearMasks(frameId: string): void;
   setAdjust(p: Partial<Adjustments>, commit?: boolean): void; autoAdjust(): void; resetAdjust(): void; setCrop(r: Rect | null): void; addRetouch(s: RetouchStroke): Promise<void>; clearRetouch(): Promise<void>;
   applyPreset(p: Preset): void; savePreset(name: string): Promise<void>; deletePreset(id: string): Promise<void>; saveDiagnostics(): Promise<void>;
-  setStack(mut: (s: StackSettings) => void, commit?: boolean): void; setExperience(e: Project['experience']): void; rename(name: string): void; autoSelect(silent?: boolean): number;
-  startStack(): Promise<void>; cancelStack(): void; undo(): Promise<void>; redo(): Promise<void>; commit(label: string): void;
+  setStack(mut: (s: StackSettings) => void, commit?: boolean): void; setExperience(e: Project['experience']): void; rename(name: string): void; autoSelect(silent?: boolean, derived?: boolean): number;
+  startStack(): Promise<void>; cancelStack(): void; runScan(): Promise<boolean>; syncAuto(): void; undo(): Promise<void>; redo(): Promise<void>; commit(label: string): void;
   /** Offers to save unsaved work. Resolves false when the user cancels, so the caller must not continue. */
   guardUnsaved(): Promise<boolean>; startProject(mode: Mode, paths?: string[]): Promise<void>;
   save(saveAs?: boolean): Promise<boolean>; open(path?: string): Promise<void>; exportImage(o: Omit<ExportOptions, 'path'>): Promise<void>; set(p: Partial<State>): void;
 }
 
-let toastId = 1; let lastCommit = 0; let pendingAlt: { label: string; settings: StackSettings } | null = null;
+const TRAIL_REASON = /^(?:\d+ )?(?:airplane|satellite) trails?(?: and (?:\d+ )?(?:airplane|satellite) trails?)?$/i;
+let toastId = 1; let lastCommit = 0; let scanning: Promise<boolean> | null = null; let scanningKey = ''; let scanTimer: ReturnType<typeof setTimeout> | null = null; let pendingAlt: { label: string; settings: StackSettings } | null = null;
 const natural = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
 const uid = () => crypto.randomUUID();
 const KIND_ORDER: FrameKind[] = ['light', 'dark', 'flat', 'bias'];
 
 /** Score and reasons for every light frame (see shared/assess.ts). Memoised on the frame list. */
-let lastAssess: { frames: Frame[]; mode: Mode; out: Map<string, FrameAssessment> } | null = null;
-export function assess(p: Project | null): Map<string, FrameAssessment> {
-  if (!p) return new Map(); if (lastAssess && lastAssess.frames === p.frames && lastAssess.mode === p.mode) return lastAssess.out;
-  const out = assessFrames(p.frames, p.mode); lastAssess = { frames: p.frames, mode: p.mode, out }; return out;
+let lastAssess: { frames: Frame[]; mode: Mode; trails: TrailPolicy; out: Map<string, FrameAssessment> } | null = null;
+/** What a trail in a frame means in this project. Star Trails: the user's choice. Deep Sky: the stacking method removes trails, except plain averaging. */
+export function trailPolicy(p: Project): TrailPolicy {
+  if (p.mode === 'trails') return p.settings.trails.removeStreaks ? (p.settings.trails.trailFrames ?? 'reject') : 'off';
+  if (p.mode === 'deepsky') return p.settings.deepsky.method === 'average' ? 'reject' : 'flag';
+  return 'off';
 }
+export function assess(p: Project | null): Map<string, FrameAssessment> {
+  if (!p) return new Map(); const trails = trailPolicy(p); if (lastAssess && lastAssess.frames === p.frames && lastAssess.mode === p.mode && lastAssess.trails === trails) return lastAssess.out;
+  const out = assessFrames(p.frames, p.mode, { trails }); lastAssess = { frames: p.frames, mode: p.mode, trails, out }; return out;
+}
+
+// ---- trail scan: every light frame is compared with its neighbours before stacking, so frames can be accepted or rejected up front.
+const hash = (s: string): string => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); };
+/** The frames a scan covers, in sequence order, and the key that identifies this exact scan. Null when the project does not look for trails. */
+export function scanPlan(p: Project | null): { frames: Frame[]; key: string } | null {
+  if (!p || trailPolicy(p) === 'off') return null; const frames = p.frames.filter((f) => f.kind === 'light' && f.status === 'ready'); if (frames.length < 2) return null;
+  return { frames, key: hash(`${p.settings.trails.streakSigma}|${p.settings.trails.streakMinLength}|${frames.map((f) => f.id).join(',')}`) };
+}
+export const needsScan = (p: Project | null): boolean => { const plan = scanPlan(p); return !!plan && !p!.frames.some((f) => f.status === 'pending') && plan.frames.some((f) => f.scanKey !== plan.key); };
 export function scores(p: Project | null): Map<string, number> { const out = new Map<string, number>(); for (const [id, a] of assess(p)) out.set(id, a.score); return out; }
 const median = (v: number[]) => { const s = [...v].sort((a, b) => a - b); return s.length ? s[s.length >> 1] : 0; };
 
@@ -74,7 +94,7 @@ export const useApp = create<State>((set, get) => {
   return {
     ready: false, settings: { theme: 'system', reducedMotion: 'system', reducedTransparency: false, experience: 'beginner', threads: 0, memoryGb: 0, exportFormat: 'tiff16', recent: [] }, sys: null, stats: null, displayGpu: '', version: '',
     view: 'home', project: null, projectPath: null, dirty: false, selectedId: null, showResult: false, compare: false, tool: 'pan', brush: 40, cloneOffset: { dx: 80, dy: 0 },
-    job: null, preview: null, resultVersion: 0, panels: { left: true, right: true, film: true }, modal: null, rightTab: 'stack', filter: 'all', importKind: 'light', inspector: false, toasts: [], undoStack: [], redoStack: [], busy: null, zoomLabel: 'Fit', alt: null, compareAlt: false, smart: null, autosaves: [],
+    job: null, preview: null, resultVersion: 0, panels: { left: true, right: true, film: true }, modal: null, rightTab: 'stack', filter: 'all', importKind: 'light', inspector: false, toasts: [], undoStack: [], redoStack: [], busy: null, zoomLabel: 'Fit', alt: null, compareAlt: false, smart: null, autosaves: [], scan: null, cancelling: false,
     set: (p) => set(p),
 
     async init() {
@@ -88,11 +108,12 @@ export const useApp = create<State>((set, get) => {
         }
       });
       engine.on('sys', (stats: SysStats) => set({ stats }));
+      engine.on('scan', (d: { done: number; total: number; withTrails: number }) => { if (get().scan) set({ scan: d }); });
       engine.on('preview', (d: { width: number; height: number; data: ArrayBuffer }) => { if (get().job?.state === 'running') set({ preview: { width: d.width, height: d.height, data: new Uint8ClampedArray(d.data) } }); });
       engine.on('suggestCrop', (r: Rect) => { if (!get().project?.crop) touch((p) => { p.crop = r; }); });
       engine.on('engineError', (e: { message: string }) => get().toast('error', `Engine error: ${e.message}`));
       engine.on('job', (j: JobProgress) => {
-        const prev = get().job; if (prev && prev.jobId !== j.jobId && prev.state === 'running') return; set({ job: j });
+        const prev = get().job; if (prev && prev.jobId !== j.jobId && prev.state === 'running') return; set(j.state === 'running' ? { job: j } : { job: j, cancelling: false });
         if (j.state === 'running') return; void engine.statsStop();
         if (j.jobId.startsWith('alt:')) { const pend = pendingAlt; pendingAlt = null; set({ preview: null });
           if (j.state === 'done' && j.result && pend) { set({ alt: { info: j.result, label: pend.label, settings: pend.settings }, compareAlt: true, compare: false, showResult: true, resultVersion: get().resultVersion + 1 }); get().toast('success', `Comparison ready: ${pend.label} on the left, the current result on the right.`); }
@@ -182,18 +203,33 @@ export const useApp = create<State>((set, get) => {
     rename(name) { touch((n) => { n.name = name.trim() || n.name; }); },
 
     /** Rejects the frames the assessment found unusable, and says why. Frames the user restored are left alone. */
-    autoSelect(silent) {
+    autoSelect(silent, derived) {
       const p = get().project; if (!p) return 0; const a = assess(p); const reasons = new Map<string, string>();
       for (const f of p.frames) { if (f.kind !== 'light' || f.flag !== 'accepted' || f.userKeep) continue; const bad = a.get(f.id)?.issues.find((i) => i.severity === 'reject'); if (bad) reasons.set(f.id, bad.text); }
-      if (reasons.size) { get().commit('Auto-select frames'); touch((n) => { n.frames = n.frames.map((f) => (reasons.has(f.id) ? { ...f, flag: 'rejected', autoReason: reasons.get(f.id) } : f)); }); }
+      if (reasons.size) { if (!derived) get().commit('Auto-select frames'); touch((n) => { n.frames = n.frames.map((f) => (reasons.has(f.id) ? { ...f, flag: 'rejected', autoReason: reasons.get(f.id) } : f)); }); }
       if (!silent) get().toast('info', reasons.size ? `${reasons.size} frame${reasons.size === 1 ? '' : 's'} rejected automatically. The library shows why; restore any of them with P.` : 'All frames look usable — none rejected.');
       return reasons.size;
+    },
+
+    /**
+     * Keeps the automatic accept/reject marks in step with what is known about the frames. Runs when the files have been read and checked for
+     * trails, and whenever a finding or an option changes. Frames you restored yourself (P) are never rejected again, and frames you rejected
+     * yourself stay rejected.
+     */
+    syncAuto() {
+      const p = get().project; if (!p || get().job?.state === 'running' || get().scan || p.frames.some((f) => f.status === 'pending') || needsScan(p)) return;
+      const policy = trailPolicy(p); const auto = p.settings.common.autoReject;
+      const back = new Set(p.frames.filter((f) => f.flag === 'rejected' && TRAIL_REASON.test(f.autoReason ?? '') && (policy !== 'reject' || !auto || !(f.detections ?? []).some((d) => d.enabled))).map((f) => f.id));
+      if (back.size) touch((n) => { n.frames = n.frames.map((f) => (back.has(f.id) ? { ...f, flag: 'accepted' as const, autoReason: undefined } : f)); });
+      if (auto) get().autoSelect(true, true);
     },
 
     async startStack() {
       const p = get().project; if (!p || get().job?.state === 'running') return;
       if (p.frames.some((f) => f.status === 'pending')) { get().toast('info', 'Still reading your files. Stacking can start in a moment.'); return; }
-      if (p.settings.common.autoReject) get().autoSelect(true);
+      // Trails are looked for before anything is stacked, so that frames with a trail can be left out or have it erased.
+      if (needsScan(p) || get().scan) { if (!(await get().runScan())) return; if (get().job?.state === 'running' || get().project?.id !== p.id) return; }
+      get().syncAuto();
       const cur = get().project!; const lights = cur.frames.filter((f) => f.kind === 'light' && f.flag === 'accepted' && f.status === 'ready');
       const need = cur.mode === 'trails' ? 2 : 2; if (lights.length < need) { get().toast('warn', `Add at least ${need} ${MODES[cur.mode].unit} to stack.`); return; }
       const sc = scores(cur); const best = cur.settings.deepsky.referenceId && lights.some((f) => f.id === cur.settings.deepsky.referenceId) ? cur.settings.deepsky.referenceId : [...lights].sort((a, b) => (sc.get(b.id) ?? 0) - (sc.get(a.id) ?? 0))[0]?.id;
@@ -201,7 +237,20 @@ export const useApp = create<State>((set, get) => {
       void engine.statsStart();
       try { await engine.stack({ jobId, mode: cur.mode, frames: cur.frames.filter((f) => f.status === 'ready'), settings: cur.settings, referenceId: best }); } catch (e: any) { set({ job: null }); get().toast('error', e.message); }
     },
-    cancelStack() { void engine.cancel(); },
+    cancelStack() { if (get().job?.state !== 'running' || get().cancelling) return; set({ cancelling: true }); void engine.cancel(); },
+    /** Scans the light frames for aircraft and satellite trails. Resolves true when every frame carries a current result. */
+    async runScan() {
+      if (scanning) return scanning;
+      const p = get().project; const plan = scanPlan(p); if (!p || !plan) return true; if (!needsScan(p)) return true;
+      const disabled = p.frames.flatMap((f) => (f.detections ?? []).filter((d) => !d.enabled).map((d) => d.id));
+      set({ scan: { done: 0, total: plan.frames.length, withTrails: 0 } }); scanningKey = plan.key;
+      scanning = (async () => {
+        try { const r = await engine.scanTrails({ frames: plan.frames.map((f) => ({ id: f.id, path: f.path })), sigma: p.settings.trails.streakSigma, minLength: p.settings.trails.streakMinLength, key: plan.key, disabled }); return r.state === 'done' && get().project?.id === p.id; }
+        catch (e: any) { get().toast('error', `Looking for trails failed: ${e.message}`); return false; }
+        finally { scanning = null; scanningKey = ''; set({ scan: null }); }
+      })();
+      return scanning;
+    },
 
     setMode(mode) { const p = get().project; if (!p || p.mode === mode) return; if (p.result) void engine.resetResult(); touch((n) => { n.mode = mode; n.result = null; n.retouch = []; n.crop = null; if (mode === 'macro') n.frames = n.frames.map((f) => ({ ...f, kind: 'light' as const })); }); set({ showResult: false, compare: false, alt: null, compareAlt: false, undoStack: [], redoStack: [] }); },
     async smartImport(pathsArg) {
@@ -265,6 +314,18 @@ export const useApp = create<State>((set, get) => {
   };
 });
 useApp.subscribe((s, prev) => { if (s.undoStack !== prev.undoStack || s.redoStack !== prev.redoStack) bumpHistory(); });
+// Start the trail scan by itself once every file has been read, and again when the sequence or the sensitivity changes. A scan that no
+// longer matches the project is stopped.
+useApp.subscribe((s, prev) => {
+  if (s.project === prev.project && s.job === prev.job && s.scan === prev.scan) return;
+  const plan = scanPlan(s.project);
+  if (scanning && (!plan || plan.key !== scanningKey)) void engine.cancelScan(); // the running scan no longer matches the project
+  if (scanTimer) { clearTimeout(scanTimer); scanTimer = null; }
+  if (s.job?.state === 'running') return;
+  if (!needsScan(s.project)) { if (s.project && !s.scan) queueMicrotask(() => useApp.getState().syncAuto()); return; }
+  if (scanning && plan && plan.key === scanningKey) return; // already being scanned
+  scanTimer = setTimeout(function again() { scanTimer = null; const st = useApp.getState(); if (st.job?.state === 'running' || !needsScan(st.project)) return; if (scanning) { scanTimer = setTimeout(again, 120); return; } void st.runScan(); }, 400);
+});
 
 const hms = (sec: number) => { const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), r = Math.round(sec % 60); return h ? `${h} h ${m} min` : m ? `${m} min ${r} s` : `${r} s`; };
 export { hms };

@@ -1,7 +1,7 @@
 // Airplane / satellite trail detection for star-trail sequences, and mask rasterisation.
 // Works on small max-pooled luminance proxies: a trail that exists in one frame but not in its
 // neighbours, and that forms a long straight line, is an artifact. Stars move only slightly per frame.
-import { maxFilterPlane, robustStats } from './image';
+import { maxFilterPlane, robustStats, blurPlane } from './image';
 
 export interface Streak { x0: number; y0: number; x1: number; y1: number; width: number; strength: number; kind: 'airplane' | 'satellite'; segments: number }
 
@@ -87,8 +87,12 @@ export function detectStreaks(cur: Float32Array, prev: Float32Array | null, next
   if (!prev && !next) return [];
   const seg = opts.segment ?? starSegmentLength(cur, w, h); const r = Math.min(12, Math.ceil(seg / 2) + 1);
   const dp = prev ? maxFilterPlane(prev, w, h, r) : null, dn = next ? maxFilterPlane(next, w, h, r) : null;
+  // Real skies change between exposures: drifting cloud, haze, moonrise, a lit foreground. Those changes are broad; a trail is a few pixels
+  // wide. The broad change is measured on the plain (undilated) neighbours, where the stars cancel out, and taken off the difference.
+  const change = new Float32Array(w * h); for (let i = 0; i < w * h; i++) change[i] = cur[i] - (prev && next ? (prev[i] + next[i]) / 2 : prev ? prev[i] : next![i]);
+  const broad = blurPlane(change, w, h, 9);
   const diff = new Float32Array(w * h);
-  for (let i = 0; i < w * h; i++) { const nb = dp && dn ? Math.max(dp[i], dn[i]) : dp ? dp[i] : dn![i]; diff[i] = cur[i] - nb; }
+  for (let i = 0; i < w * h; i++) { const nb = dp && dn ? Math.max(dp[i], dn[i]) : dp ? dp[i] : dn![i]; diff[i] = cur[i] - nb - broad[i]; }
   const st = robustStats(diff); const sigma = Math.max(st.sigma, 1e-4); const thr = Math.max(opts.sigma * sigma, 0.004);
   const raw = new Uint8Array(w * h); let on = 0; for (let i = 0; i < w * h; i++) if (diff[i] > thr) { raw[i] = 1; on++; }
   if (on < 6 || on > w * h * 0.2) return []; // nothing, or a global brightness change (clouds, dawn) rather than trails

@@ -15,7 +15,7 @@ export async function testData() {
 export async function launch({ glass = true, size = { width: 1480, height: 940 }, userData, env = {} } = {}) {
   const work = userData ?? mkdtempSync(join(tmpdir(), 'sf-e2e-')); const openFile = join(work, 'open.json'); writeFileSync(openFile, '[]'); const saveDir = join(work, 'saved ñ 夜'); mkdirSync(saveDir, { recursive: true }); // spaces and non-ASCII characters in the export / project folder
   // SF_APP_DIR points the same tests at a packaged application folder instead of the development tree
-  const app = await _electron.launch({ executablePath: join(ROOT, 'node_modules/electron/dist/electron'), args: [process.env.SF_APP_DIR ?? '.', '--no-sandbox', `--window-size=${size.width},${size.height}`, '--force-device-scale-factor=1'], cwd: ROOT,
+  const app = await _electron.launch({ executablePath: join(ROOT, 'node_modules/electron/dist', process.platform === 'win32' ? 'electron.exe' : 'electron'), args: [process.env.SF_APP_DIR ?? '.', '--no-sandbox', `--window-size=${size.width},${size.height}`, '--force-device-scale-factor=1'], cwd: ROOT,
     env: { ...process.env, NODE_OPTIONS: '', SF_USER_DATA: join(work, 'user'), SF_TEST_OPEN: openFile, SF_TEST_SAVE: saveDir, SF_TEST_GL: 'software', SF_TEST_ASK: '1', SF_TEST_NOTIFY: join(work, 'notify.log'), ...(glass ? { SF_FORCE_GLASS: '1' } : {}), ...env } });
   const page = await app.firstWindow(); await page.setViewportSize(size).catch(() => {}); page.on('console', (m) => { if (m.type() === 'error') console.log('  [console error]', m.text()); }); page.on('pageerror', (e) => console.log('  [page error]', e.message));
   await page.waitForSelector('.topbar');

@@ -2,7 +2,8 @@
 import type { CommonSettings, DeepSkySettings, Detection, Frame, MaskStroke, Rect, TrailsSettings } from '../shared/types';
 import { allocImg, sharedF32, type Img } from './image';
 import type { Mat } from './kernels';
-import type { Pool } from './pool';
+import type { PoolApi } from './pool';
+import { kindOf } from './decode';
 import { IDENTITY, registerStars, type Star } from './stars';
 import { detectStreaks, findLines, rasterLine, type Streak } from './streaks';
 import type { DecodeArgs, DecodeResult, Proxy } from './tasks';
@@ -10,7 +11,11 @@ import type { DecodeArgs, DecodeResult, Proxy } from './tasks';
 export class CancelError extends Error { constructor() { super('Cancelled'); this.name = 'CancelError'; } }
 
 export interface JobCtx {
-  pool: Pool; threads: number; memBytes: number;
+  pool: PoolApi; threads: number; memBytes: number;
+  /** How many frames may be decoded at the same time (camera RAW is limited by the decoder's own memory). */
+  decodes: number;
+  /** True while the system is nearly out of memory: work on one frame at a time. */
+  tight(): boolean;
   isCancelled(): boolean;
   stage(name: string, total: number): void;
   tick(): void;
@@ -19,15 +24,16 @@ export interface JobCtx {
   preview(img: Img, weight?: Float32Array): void;
   frame(id: string, patch: Partial<Frame>): void;
 }
-export interface FrameRef { id: string; path: string; name: string; masks?: MaskStroke[] }
+export interface FrameRef { id: string; path: string; name: string; masks?: MaskStroke[]; /** Trails found by the scan before stacking. When `scanned`, these are used and the frame is not examined again. */ detections?: Detection[]; scanned?: boolean }
 export interface StackOutput { img: Img; frames: number; summary: string; suggestedCrop?: Rect; integration?: number; frameNoise?: number; dropped?: { name: string; reason: string }[] }
 
 export const check = (ctx: JobCtx): void => { if (ctx.isCancelled()) throw new CancelError(); };
 
 /** How many decoded frames may be in flight, given the memory budget and the buffers a pipeline keeps. */
 export function lookahead(ctx: JobCtx, w: number, h: number, c: number, reservedBuffers: number): number {
+  if (ctx.tight()) return 1;
   const frame = w * h * c * 4; const avail = ctx.memBytes - reservedBuffers * frame;
-  return Math.max(1, Math.min(ctx.threads, Math.floor(avail / (frame * 1.6))));
+  return Math.max(1, Math.min(ctx.threads, ctx.decodes, Math.floor(avail / (frame * 1.6))));
 }
 
 export interface Decoded<T> { item: T; index: number; res?: DecodeResult; error?: Error }
@@ -36,7 +42,7 @@ export interface Decoded<T> { item: T; index: number; res?: DecodeResult; error?
 export async function* decodeOrdered<T>(ctx: JobCtx, items: T[], k: () => number, args: (item: T) => DecodeArgs): AsyncGenerator<Decoded<T>> {
   const started: (Promise<Decoded<T>> | undefined)[] = new Array(items.length); let next = 0;
   const start = (i: number) => { const item = items[i];
-    started[i] = ctx.pool.run<DecodeResult>('decode', args(item)).then((res) => ({ item, index: i, res }), (error) => ({ item, index: i, error })); };
+    const a = args(item); started[i] = ctx.pool.run<DecodeResult>('decode', a, { raw: kindOf(a.path) === 'raw' }).then((res) => ({ item, index: i, res }), (error) => ({ item, index: i, error })); };
   try {
     for (let i = 0; i < items.length; i++) {
       check(ctx); const limit = Math.min(items.length, i + Math.max(1, k()));
@@ -87,10 +93,11 @@ export async function stackTrails(ctx: JobCtx, input: TrailsInput): Promise<Stac
   const { settings: st, common } = input; const disabled = new Set(input.disabledDetections); const reverse = st.blend === 'comet-reverse'; const comet = st.blend === 'comet' || reverse;
   const lights = reverse ? [...input.lights].reverse() : input.lights; // reverse comet: the newest exposure fades, the first stays bright
   const dark = await buildMaster(ctx, input.darks, common, 'dark'); const clean = st.cleanBackground && !comet;
-  ctx.stage(st.removeStreaks ? 'Blending frames and removing trails' : 'Blending frames', lights.length);
   let acc: Img | null = null, mean: Float32Array | null = null, cnt: Float32Array | null = null, used = 0, planes = 0, sats = 0, integration = 0; const PROXY = 1400; let refMedian: number[] | null = null; const sigmas: number[] = []; const dropped: { name: string; reason: string }[] = [];
   const free: Float32Array[] = []; // frame buffers that have been blended and can be filled again
-  const args = (fr: FrameRef): DecodeArgs => ({ path: fr.path, demosaic: common.demosaic, dark: dark?.data, calibW: dark?.w, calibH: dark?.h, streakProxy: st.removeStreaks ? PROXY : undefined, stats: true, reuse: free.pop() });
+  const inStack = st.removeStreaks && lights.some((fr) => !fr.scanned); // frames that were not scanned beforehand are examined while stacking
+  ctx.stage(st.removeStreaks && (inStack || lights.some((fr) => fr.detections?.some((d) => d.enabled))) ? 'Blending frames and removing trails' : 'Blending frames', lights.length);
+  const args = (fr: FrameRef): DecodeArgs => ({ path: fr.path, demosaic: common.demosaic, dark: dark?.data, calibW: dark?.w, calibH: dark?.h, streakProxy: inStack ? PROXY : undefined, stats: true, reuse: free.pop() });
   type Item = { fr: FrameRef; res: DecodeResult };
   const process = async (cur: Item, prev: Proxy | undefined, next: Proxy | undefined): Promise<void> => {
     const { img } = cur.res;
@@ -98,7 +105,11 @@ export async function stackTrails(ctx: JobCtx, input: TrailsInput): Promise<Stac
     if (img.w !== acc.w || img.h !== acc.h) { const reason = `Size ${img.w}×${img.h} differs from the first frame`; ctx.warn(`${cur.fr.name}: ${reason} — skipped`); dropped.push({ name: cur.fr.name, reason }); ctx.frame(cur.fr.id, { flag: 'rejected', autoReason: 'Different image size' }); ctx.count({ rejected: 1 }); ctx.tick(); return; }
     const f = Math.max(1, Math.ceil(Math.max(img.w, img.h) / PROXY)); const mw = Math.floor(img.w / f) || 1, mh = Math.floor(img.h / f) || 1;
     let dets: Detection[] = [];
-    if (st.removeStreaks && cur.res.streakProxy) {
+    if (st.removeStreaks && cur.fr.scanned) {
+      dets = (cur.fr.detections ?? []).map((d) => ({ ...d, enabled: d.enabled && !disabled.has(d.id) })); const on = dets.filter((d) => d.enabled);
+      for (const d of on) if (d.kind === 'airplane') planes++; else sats++;
+      ctx.count({ airplanes: on.filter((d) => d.kind === 'airplane').length, satellites: on.filter((d) => d.kind === 'satellite').length });
+    } else if (st.removeStreaks && cur.res.streakProxy) {
       const p = cur.res.streakProxy; const same = (q?: Proxy) => (q && q.w === p.w && q.h === p.h ? q.data : null);
       const streaks = detectStreaks(p.data, same(prev), same(next), p.w, p.h, { sigma: st.streakSigma, minLength: st.streakMinLength * Math.max(p.w, p.h) });
       dets = toDetections(cur.fr.id, streaks, p.f, disabled);

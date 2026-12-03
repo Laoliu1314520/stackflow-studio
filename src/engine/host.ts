@@ -19,6 +19,8 @@ const methods: Record<string, (p: any) => any> = {
   removeFrames: (p) => engine!.removeFrames(p.ids),
   stack: (p) => { void engine!.stack(p); return { started: true }; },
   cancel: () => engine!.cancel(),
+  scanTrails: (p) => engine!.scanTrails(p),
+  cancelScan: () => engine!.cancelScan(),
   openView: (p) => engine!.openView(p.src, p.path),
   tile: (p) => engine!.tile(p.src, p.level, p.tx, p.ty, p.path),
   proxy: (p) => engine!.proxy(p.src, p.maxSize, p.path),

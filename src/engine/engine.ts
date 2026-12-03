@@ -6,7 +6,7 @@ import { createReadStream, createWriteStream, existsSync, statSync } from 'node:
 import { mkdir, open, readFile, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import { join } from 'node:path';
-import type { Adjustments, BackgroundSettings, ExportOptions, Frame, FrameKind, JobProgress, Mode, Project, Rect, ResultInfo, RetouchStroke, StackSettings, SysInfo, SysStats, ViewInfo } from '../shared/types';
+import type { Adjustments, BackgroundSettings, Detection, ExportOptions, Frame, FrameKind, JobProgress, Mode, Project, Rect, ResultInfo, RetouchStroke, StackSettings, SysInfo, SysStats, ViewInfo } from '../shared/types';
 import { fitBackground, removeBackground } from './background';
 import sharp from 'sharp';
 import { adjustParams, applyAdjust, autoStretch, mtf, stretchToMtf } from '../shared/adjust';
@@ -14,12 +14,14 @@ import { encodeSrgbInPlace, watchStream, writeExport } from './exporter';
 import { stackMacro } from './focus';
 import { allocImg, binImg, encodeLut, luminance, noiseEstimate, robustStats, sharedF32, toHalf, type Img } from './image';
 import { CancelError, stackDeepSky, stackTrails, type FrameRef, type JobCtx, type StackOutput } from './pipelines';
+import { kindOf } from './decode';
+import type { Streak } from './streaks';
 import { Pool } from './pool';
 import { applyStroke } from './retouch';
-import type { AnalyzeResult, DecodeResult } from './tasks';
+import type { AnalyzeResult, DecodeResult, ScanProxy } from './tasks';
 
 export interface EngineOptions { cacheDir: string; workerFile?: string; threads?: number; memoryGb?: number; emit: (event: string, data: any, transfer?: ArrayBuffer[]) => void }
-export interface StackRequest { jobId: string; mode: Mode; frames: Pick<Frame, 'id' | 'path' | 'name' | 'kind' | 'flag' | 'masks' | 'detections'>[]; settings: StackSettings; referenceId?: string;
+export interface StackRequest { jobId: string; mode: Mode; frames: (Pick<Frame, 'id' | 'path' | 'name' | 'kind' | 'flag' | 'masks' | 'detections'> & Partial<Pick<Frame, 'scanKey' | 'meta'>>)[]; settings: StackSettings; referenceId?: string;
   /** 'alt' stacks into a second slot for comparing methods; the main result and the frame annotations are left alone. */
   slot?: 'main' | 'alt' }
 
@@ -39,9 +41,11 @@ export class Engine {
   constructor(o: EngineOptions) {
     this.emit = o.emit; this.cacheDir = o.cacheDir;
     const cores = os.availableParallelism?.() ?? os.cpus().length;
-    this.threads = Math.max(1, o.threads && o.threads > 0 ? Math.min(o.threads, cores) : Math.max(1, cores - 1));
+    // Automatic: one core is left for the interface, and no more than 16 workers. The band kernels are limited by memory speed well before
+    // that, and every worker costs memory of its own.
+    this.threads = Math.max(1, o.threads && o.threads > 0 ? Math.min(o.threads, cores) : Math.min(16, Math.max(1, cores - 1)));
     this.memBytes = (o.memoryGb && o.memoryGb > 0 ? o.memoryGb : Math.max(1.5, (os.totalmem() / 2 ** 30) * 0.45)) * 2 ** 30;
-    this.pool = new Pool(this.threads, o.workerFile);
+    this.pool = new Pool(this.threads, o.workerFile); this.pool.setRawSlots(Math.min(4, this.threads));
   }
 
   sysInfo(): SysInfo {
@@ -56,7 +60,7 @@ export class Engine {
       const now = os.cpus(); let idle = 0, total = 0;
       for (let i = 0; i < now.length; i++) { const a = this.lastCpu[i]?.times, b = now[i].times; if (!a) continue; const t = (k: keyof typeof b) => b[k] - a[k]; const sum = t('user') + t('nice') + t('sys') + t('idle') + t('irq'); idle += t('idle'); total += sum; }
       this.lastCpu = now;
-      const s: SysStats = { cpu: total > 0 ? 1 - idle / total : 0, ramUsed: os.totalmem() - os.freemem(), ramTotal: os.totalmem(), engineRss: process.memoryUsage().rss, gpu: this.gpu };
+      const s: SysStats = { cpu: total > 0 ? 1 - idle / total : 0, ramUsed: os.totalmem() - os.freemem(), ramTotal: os.totalmem(), ramFree: os.freemem(), engineRss: process.memoryUsage().rss, gpu: this.gpu };
       this.emit('sys', s);
     }, 1000);
     // GPU load and memory come from the NVIDIA driver's own tool when it exists; otherwise they are simply not shown.
@@ -86,7 +90,7 @@ export class Engine {
     const key = createHash('sha1').update(`${it.path}|${st.size}|${st.mtimeMs}|v3`).digest('hex'); const thumbPath = join(this.cacheDir, 'thumbs', key + '.jpg'), metaPath = join(this.cacheDir, 'thumbs', key + '.json');
     let r: AnalyzeResult | null = null;
     if (existsSync(thumbPath) && existsSync(metaPath)) { try { r = JSON.parse(await readFile(metaPath, 'utf8')); } catch { r = null; } }
-    if (!r) { r = await this.pool.run<AnalyzeResult>('analyze', { path: it.path, thumbPath, thumbSize: 360 }); await writeFile(metaPath, JSON.stringify(r)); }
+    if (!r) { r = await this.pool.run<AnalyzeResult>('analyze', { path: it.path, thumbPath, thumbSize: 360 }, { raw: kindOf(it.path) === 'raw' }); await writeFile(metaPath, JSON.stringify(r)); }
     if (this.removed.has(it.id)) return;
     // Content fingerprint from the start, middle and end of the file: identical for copies of the same file, whatever their names.
     const fh = await open(it.path, 'r'); const hash = createHash('sha1').update(String(st.size)); const chunk = Buffer.alloc(131072);
@@ -95,13 +99,65 @@ export class Engine {
   }
 
   // ---- stacking -------------------------------------------------------------------------------
-  cancel(): void { this.cancelFlag = true; }
+  /** Stops the running stack now. Workers in the middle of a frame are stopped and replaced; nothing waits for a decode to finish. */
+  cancel(): void { if (!this.jobRunning) return; this.cancelFlag = true; this.pool.abort('job', 'Cancelled'); }
+
+  /**
+   * Memory plan for a job. The budget is what the user allowed (or 45% of the installed memory), but never more than most of what is
+   * actually free right now. Camera RAW frames need a decoder heap of about 32 bytes per pixel in every thread that decodes them, so the
+   * number of RAW decoders is chosen first and the rest is left for frames in flight.
+   */
+  private plan(frames: { path: string; meta?: Frame['meta'] }[]): { budget: number; decodes: number; rawSlots: number; pixels: number } {
+    let pixels = 0; for (const f of frames) pixels = Math.max(pixels, (f.meta?.width ?? 0) * (f.meta?.height ?? 0)); if (!pixels) pixels = 24e6;
+    const mine = process.memoryUsage().rss; const budget = Math.max(1.5 * 2 ** 30, Math.min(this.memBytes, (os.freemem() + mine) * 0.8));
+    const anyRaw = frames.some((f) => kindOf(f.path) === 'raw'); if (!anyRaw) return { budget, decodes: this.threads, rawSlots: this.pool.rawSlots, pixels };
+    const perDecoder = pixels * 32; const rawSlots = Math.max(1, Math.min(this.threads, 6, Math.floor((budget * 0.4) / perDecoder)));
+    return { budget: Math.max(pixels * 12 * 4, budget - rawSlots * perDecoder), decodes: rawSlots, rawSlots, pixels };
+  }
+
+  // ---- trail scan before stacking -------------------------------------------------------------
+  private scanGen = 0;
+  /**
+   * Looks for aircraft and satellite trails in every frame by comparing it with its neighbours in the sequence, on reduced-size pictures,
+   * so the frames can be accepted or rejected before anything is stacked. Results arrive as frame patches (`detections`, `scanKey`).
+   */
+  async scanTrails(req: { frames: { id: string; path: string }[]; sigma: number; minLength: number; key: string; disabled?: string[] }): Promise<{ state: 'done' | 'cancelled'; scanned: number; withTrails: number }> {
+    const gen = ++this.scanGen; this.pool.abort('scan', 'Cancelled'); const pool = this.pool.scope('scan'); const n = req.frames.length; const disabled = new Set(req.disabled ?? []);
+    const SIZE = 1400, AHEAD = Math.max(2, Math.min(this.threads, 6)); const started: (Promise<ScanProxy | null> | undefined)[] = new Array(n); const got: (ScanProxy | null | undefined)[] = new Array(n); let next = 0, withTrails = 0;
+    const get = async (i: number): Promise<ScanProxy | null> => { if (i < 0 || i >= n) return null; if (got[i] !== undefined) return got[i]!; const r = await started[i]!; got[i] = r; return r; };
+    const alive = () => gen === this.scanGen;
+    try {
+      for (let i = 0; i < n; i++) {
+        while (next < Math.min(n, i + 1 + AHEAD)) { const it = req.frames[next]; started[next] = pool.run<ScanProxy>('scanProxy', { path: it.path, size: SIZE }, { raw: kindOf(it.path) === 'raw' }).catch((e) => { if (!alive() || /Cancelled/.test(String(e?.message))) throw e; return null; }); next++; }
+        const cur = await get(i); if (!alive()) return { state: 'cancelled', scanned: i, withTrails };
+        let dets: Detection[] = [];
+        if (cur) {
+          const same = (q: ScanProxy | null) => (q && q.w === cur.w && q.h === cur.h ? q.data : null); const prev = same(i > 0 ? await get(i - 1) : null), nx = same(await get(i + 1));
+          if (prev || nx) {
+            const streaks = await pool.run<Streak[]>('detectTrails', { cur: cur.data, prev, next: nx, w: cur.w, h: cur.h, sigma: req.sigma, minLength: req.minLength * Math.max(cur.w, cur.h) });
+            dets = streaks.map((s, k) => { const id = `${req.frames[i].id}:${k}`; return { id, kind: s.kind, x0: s.x0 * cur.sx + cur.ox, y0: s.y0 * cur.sy + cur.oy, x1: s.x1 * cur.sx + cur.ox, y1: s.y1 * cur.sy + cur.oy, width: s.width * Math.max(cur.sx, cur.sy), strength: s.strength, enabled: !disabled.has(id) }; });
+          }
+        }
+        if (!alive()) return { state: 'cancelled', scanned: i, withTrails };
+        if (dets.length) withTrails++;
+        this.emit('frame', { id: req.frames[i].id, patch: { detections: dets, scanKey: req.key } }); this.emit('scan', { done: i + 1, total: n, withTrails });
+        if (i > 0) { got[i - 1] = null; started[i - 1] = undefined; } // the window moves on; proxies behind it are released
+      }
+      return { state: 'done', scanned: n, withTrails };
+    } catch (e: any) {
+      for (const p of started) p?.catch(() => {});
+      if (!alive() || /Cancelled/.test(String(e?.message))) return { state: 'cancelled', scanned: 0, withTrails };
+      throw e;
+    } finally { pool.clearQueue('Cancelled'); }
+  }
+  cancelScan(): void { this.scanGen++; this.pool.abort('scan', 'Cancelled'); }
 
   async stack(req: StackRequest): Promise<void> {
     if (this.jobRunning) throw new Error('A stacking job is already running');
     this.jobRunning = true; this.cancelFlag = false; const t0 = Date.now();
     const by = (k: FrameKind) => req.frames.filter((f) => f.kind === k && (k !== 'light' || f.flag === 'accepted'));
-    const lights: FrameRef[] = by('light').map((f) => ({ id: f.id, path: f.path, name: f.name, masks: f.masks })); const paths = (k: FrameKind) => by(k).map((f) => f.path);
+    const lights: FrameRef[] = by('light').map((f) => ({ id: f.id, path: f.path, name: f.name, masks: f.masks, detections: f.detections, scanned: !!f.scanKey }));
+    const plan = this.plan(req.frames.filter((f) => f.flag === 'accepted' || f.kind !== 'light')); this.pool.setRawSlots(plan.rawSlots); let tightWarned = false; const paths = (k: FrameKind) => by(k).map((f) => f.path);
     const s = req.settings; const sigmaPass = req.mode === 'deepsky' && s.deepsky.method === 'sigma' && lights.length >= 4;
     const units = req.mode === 'trails' ? paths('dark').length + lights.length : req.mode === 'deepsky' ? paths('bias').length + paths('dark').length + paths('flat').length + lights.length * (sigmaPass ? 2 : 1) : lights.length + (s.macro.method === 'pyramid' ? 1 : 0);
     const p: JobProgress = { jobId: req.jobId, state: 'running', stage: 'Preparing', stageIndex: 0, stageCount: 1, done: 0, total: 0, fraction: 0, accepted: 0, rejected: 0, airplanes: 0, satellites: 0, elapsed: 0, warnings: [] };
@@ -111,7 +167,9 @@ export class Engine {
       if (ticks.length >= 3) { const win = ticks.slice(-12); const rate = (win.length - 1) / Math.max(1e-3, (win[win.length - 1] - win[0]) / 1000); p.eta = rate > 0 ? Math.max(0, (units - unitsDone) / rate) : undefined; } else p.eta = undefined;
       this.emit('job', { ...p, warnings: [...p.warnings] }); };
     const ctx: JobCtx = {
-      pool: this.pool, threads: this.threads, memBytes: this.memBytes, isCancelled: () => this.cancelFlag,
+      pool: this.pool.scope('job'), threads: this.threads, memBytes: plan.budget, decodes: plan.decodes, isCancelled: () => this.cancelFlag,
+      // Other programs can take memory while a long stack runs. When almost none is free, stop decoding ahead rather than push the system into swapping.
+      tight: () => { const low = os.freemem() < Math.max(0.6 * 2 ** 30, os.totalmem() * 0.03); if (low && !tightWarned) { tightWarned = true; ctx.warn('The computer is almost out of free memory. Frames are now processed one at a time; closing other programs will speed this up.'); } return low; },
       stage: (name, total) => { p.stage = name; p.stageIndex++; p.done = 0; p.total = total; push(true); },
       tick: () => { p.done++; unitsDone++; ticks.push(Date.now()); push(); },
       count: (c) => { p.accepted += c.accepted ?? 0; p.rejected += c.rejected ?? 0; p.airplanes += c.airplanes ?? 0; p.satellites += c.satellites ?? 0; },
@@ -136,7 +194,7 @@ export class Engine {
     } catch (e: any) {
       if (e instanceof CancelError || this.cancelFlag) { p.state = 'cancelled'; p.stage = 'Cancelled'; } else { p.state = 'error'; p.error = e?.message ?? String(e); p.stage = 'Failed'; }
       p.eta = undefined; push(true);
-    } finally { this.jobRunning = false; this.cancelFlag = false; this.pumpAnalyze(); }
+    } finally { this.jobRunning = false; this.cancelFlag = false; this.pool.setRawSlots(Math.min(4, this.threads)); this.pumpAnalyze(); }
   }
 
   private emitPreview(img: Img, weight: Float32Array | undefined, stretch: boolean): void {

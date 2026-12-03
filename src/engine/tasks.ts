@@ -5,9 +5,10 @@ import { dirname } from 'node:path';
 import type { FrameMeta, FrameQuality } from '../shared/types';
 import { autoStretch, mtf, stretchToMtf } from '../shared/adjust';
 import { decodeImage, decodePreview } from './decode';
-import { binImg, binPlane, encodeLut, luminance, maxPoolPlane, noiseEstimate, robustStats, type Img } from './image';
+import { binImg, binPlane, encodeLut, luminance, maxPoolPlane, noiseEstimate, robustStats, sharedF32, type Img } from './image';
 import { kernels } from './kernels';
 import { detectStars, type StarField } from './stars';
+import { detectStreaks, type Streak } from './streaks';
 
 export interface TaskResult<T = any> { value: T; transfer?: ArrayBuffer[] }
 
@@ -86,4 +87,21 @@ async function decode(a: DecodeArgs): Promise<TaskResult<DecodeResult>> {
   return { value: res, transfer };
 }
 
-export const tasks: Record<string, (a: any) => Promise<TaskResult>> = { analyze, decode };
+export interface ScanProxy { data: Float32Array; w: number; h: number; /** proxy pixel to full-resolution pixel: x_full = x * sx + ox */ sx: number; sy: number; ox: number; oy: number }
+/**
+ * Max-pooled luminance at reduced size for the trail scan. Camera RAW files use their embedded JPEG, JPEGs shrink while loading, so this is
+ * many times cheaper than a full decode: the whole sequence can be checked before stacking.
+ */
+async function scanProxy(a: { path: string; size: number }): Promise<TaskResult<ScanProxy>> {
+  const { img, meta, source } = await decodePreview(a.path, a.size * 2);
+  const lum = luminance(img); const f = Math.max(1, Math.ceil(Math.max(img.w, img.h) / a.size)); const p = maxPoolPlane(lum, img.w, img.h, f);
+  const data = sharedF32(p.w * p.h); data.set(p.data.subarray(0, p.w * p.h));
+  // The preview may be a slightly smaller, centred crop of what the full decode returns (camera JPEG against the RAW area).
+  const srcW = source?.w ?? meta.width, srcH = source?.h ?? meta.height; const sx = (srcW / img.w) * f, sy = (srcH / img.h) * f;
+  return { value: { data, w: p.w, h: p.h, sx, sy, ox: (meta.width - srcW) / 2 + (sx - 1) / 2, oy: (meta.height - srcH) / 2 + (sy - 1) / 2 } };
+}
+async function detectTrails(a: { cur: Float32Array; prev: Float32Array | null; next: Float32Array | null; w: number; h: number; sigma: number; minLength: number }): Promise<TaskResult<Streak[]>> {
+  return { value: detectStreaks(a.cur, a.prev, a.next, a.w, a.h, { sigma: a.sigma, minLength: a.minLength }) };
+}
+
+export const tasks: Record<string, (a: any) => Promise<TaskResult>> = { analyze, decode, scanProxy, detectTrails };

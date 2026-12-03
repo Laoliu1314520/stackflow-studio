@@ -1,0 +1,40 @@
+name: Windows tests
+# Runs the numerical tests and the end-to-end suite on a real Windows machine. The development machine is Linux, so this is where
+# Windows-specific behaviour (paths, worker threads, the RAW decoder, the window itself) is checked.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  unit:
+    name: Unit and numerical tests
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm test
+  e2e:
+    name: End-to-end (real application window)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run build
+      - run: node tests/e2e/run.mjs
+      - name: Crash recovery
+        if: always()
+        run: node tests/e2e/recovery.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-screenshots
+          path: test-results
+          retention-days: 7

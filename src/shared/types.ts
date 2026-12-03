@@ -37,7 +37,7 @@ export interface FrameQuality {
   elongCoherence?: number;
 }
 
-export interface FrameIssue { code: 'duplicate' | 'overexposed' | 'underexposed' | 'noisy' | 'blurred' | 'tracking' | 'clouds' | 'fog' | 'straylight' | 'shake'; text: string; severity: 'warn' | 'reject' }
+export interface FrameIssue { code: 'duplicate' | 'overexposed' | 'underexposed' | 'noisy' | 'blurred' | 'tracking' | 'clouds' | 'fog' | 'straylight' | 'shake' | 'trail'; text: string; severity: 'warn' | 'reject' }
 export interface FrameAssessment { score: number; issues: FrameIssue[] }
 
 export interface Detection {
@@ -70,6 +70,8 @@ export interface Frame {
   flag: 'accepted' | 'rejected';
   /** Set when the app (not the user) rejected the frame, with the reason. */
   autoReason?: string;
+  /** Identifies the trail scan this frame's detections come from (frame order and sensitivity). Absent: not scanned. */
+  scanKey?: string;
   /** The user restored this frame after an automatic rejection; automatic selection leaves it alone from then on. */
   userKeep?: boolean;
   detections?: Detection[];
@@ -84,6 +86,8 @@ export interface TrailsSettings {
   /** Offset every exposure to the sky brightness of the first, so one brighter exposure cannot wash out the sky. */
   equalize: boolean;
   removeStreaks: boolean;
+  /** What happens to an exposure that has an aircraft or satellite trail: it is left out of the stack, or only the trail is erased from it. */
+  trailFrames: 'reject' | 'erase';
   streakSigma: number; // detection threshold
   streakMinLength: number; // fraction of the long edge, e.g. 0.03
 }
@@ -221,6 +225,8 @@ export interface SysStats {
   cpu: number; // 0..1 across all cores
   ramUsed: number; // bytes, system
   ramTotal: number;
+  /** Bytes the system reports as free. */
+  ramFree?: number;
   engineRss: number; // bytes, engine process
   gpu?: { name: string; util: number; vramUsed: number; vramTotal: number };
 }
@@ -278,7 +284,7 @@ export const defaultAdjustments = (): Adjustments => ({
 
 export const defaultSettings = (): StackSettings => ({
   common: { demosaic: 'quality', autoReject: true },
-  trails: { blend: 'lighten', cometDecay: 0.97, cleanBackground: true, equalize: true, removeStreaks: true, streakSigma: 6, streakMinLength: 0.03 },
+  trails: { blend: 'lighten', cometDecay: 0.97, cleanBackground: true, equalize: true, removeStreaks: true, trailFrames: 'reject', streakSigma: 6, streakMinLength: 0.03 },
   deepsky: { method: 'trimmed', kappa: 2.5, transform: 'similarity', interpolation: 'bicubic', normalize: true, weighting: true, maxStars: 200, detectSigma: 5 },
   macro: { method: 'pyramid', align: true, levels: 0, radius: 4, sharpPower: 4, matchExposure: true, haloClamp: true },
 });

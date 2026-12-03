@@ -26,9 +26,13 @@ function librawDir(): string {
 
 let factory: Promise<{ create: (o: object) => Promise<any>; wasm: Buffer }> | null = null;
 let librawInstance: any = null;
-async function libraw(fresh = false): Promise<any> {
+// One decoder per thread, kept for the life of the thread. Its WebAssembly heap grows to what the largest frame needs (about 17 bytes per
+// pixel) and is then reused for every following frame. Creating a new decoder per frame does NOT give the memory back: discarded instances
+// are never collected, and each one keeps its whole heap (measured: +430 MB per 26-megapixel frame). The pool limits how many threads
+// hold a decoder.
+async function libraw(): Promise<any> {
   if (!factory) factory = (async () => { const dir = librawDir(); const m = await import(pathToFileURL(join(dir, 'libraw.js')).href); return { create: m.default, wasm: readFileSync(join(dir, 'libraw.wasm')) }; })();
-  if (fresh || !librawInstance) { const f = await factory; const mod = await f.create({ wasmBinary: f.wasm, print: () => {}, printErr: () => {} }); librawInstance = new mod.LibRaw(); }
+  if (!librawInstance) { const f = await factory; const mod = await f.create({ wasmBinary: f.wasm, print: () => {}, printErr: () => {} }); librawInstance = new mod.LibRaw(); }
   return librawInstance;
 }
 
@@ -48,15 +52,13 @@ const take = (w: number, h: number, target?: Float32Array): Img => (target && ta
 
 async function decodeRaw(path: string, half: boolean, quality: 'fast' | 'quality', target?: Float32Array): Promise<{ img: Img; meta: FrameMeta }> {
   const file = new Uint8Array(await readFile(path));
-  // A fresh WebAssembly instance per full decode returns its (large) heap to the system afterwards.
-  const lr = await libraw(!half);
+  const lr = await libraw();
   try { lr.open(file, rawSettings(half, quality)); } catch (e: any) { throw new Error(`RAW file could not be opened (${e?.message ?? e})`); }
   const m = lr.metadata(false); let out: any;
   try { out = lr.imageData(); } catch (e: any) { throw new Error(`RAW data could not be decoded — this compression format may not be supported (${e?.message ?? e})`); }
   if (!out?.data || out.colors !== 3) throw new Error('RAW decoder returned no RGB image');
   const img = take(out.width, out.height, target); const src: Uint16Array | Uint8Array = out.data; const d = img.data; const inv = out.bits === 16 ? 1 / 65535 : 1 / 255;
   for (let i = 0, n = d.length; i < n; i++) d[i] = src[i] * inv;
-  if (!half) librawInstance = null;
   return { img, meta: rawMeta(m, out.width, out.height, extOf(path)) };
 }
 
@@ -109,7 +111,7 @@ export async function decodeImage(path: string, opts: { demosaic?: 'fast' | 'qua
  * shrink-on-load for JPEGs, so it is much cheaper than a full decode. `tone` tells whether the data is
  * already display-referred (camera JPEG) or scene-linear (FITS / RAW without preview).
  */
-export async function decodePreview(path: string, maxSize: number): Promise<{ img: Img; meta: FrameMeta; linearSource: boolean }> {
+export async function decodePreview(path: string, maxSize: number): Promise<{ img: Img; meta: FrameMeta; linearSource: boolean; /** size of the picture the preview was made from, when that is not the full frame (embedded camera JPEG) */ source?: { w: number; h: number } }> {
   const kind = kindOf(path);
   if (kind === 'bitmap') { const r = await decodeBitmap(path, maxSize); return { ...r, linearSource: false }; }
   if (kind === 'fits') { const r = await decodeImage(path); const f = Math.max(1, Math.ceil(Math.max(r.img.w, r.img.h) / maxSize)); return { img: binImg(r.img, f), meta: r.meta, linearSource: true }; }
@@ -125,7 +127,8 @@ export async function decodePreview(path: string, maxSize: number): Promise<{ im
           .removeAlpha().toColourspace('srgb').raw().toBuffer({ resolveWithObject: true });
         const img = allocImg(info.width, info.height, 3); const lut = srgb8Lut(); const ch = info.channels;
         for (let i = 0, n = info.width * info.height; i < n; i++) for (let k = 0; k < 3; k++) img.data[i * 3 + k] = lut[data[i * ch + Math.min(k, ch - 1)]];
-        return { img, meta: rawMeta(m, fullW, fullH, extOf(path)), linearSource: false };
+        const turned = angle === 90 || angle === 270; const tw = turned ? th.height : th.width, tH = turned ? th.width : th.height;
+        return { img, meta: rawMeta(m, fullW, fullH, extOf(path)), linearSource: false, source: tw > 0 && tH > 0 && tw <= fullW && tH <= fullH ? { w: tw, h: tH } : undefined };
       } catch { /* fall through to a half-size RAW decode */ }
     }
     let out: any; try { out = lr.imageData(); } catch (e: any) { throw new Error(`RAW data could not be decoded (${e?.message ?? e})`); }

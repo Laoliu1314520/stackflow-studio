@@ -27,7 +27,7 @@ export async function saveTiff16(path: string, img: Img): Promise<void> { const 
 
 export interface TrailsSet { dir: string; files: string[]; clean: Img; w: number; h: number; planeFrame: number; satFrame: number; dashFrame: number }
 /** Star-trail frames around a celestial pole, with a blinking airplane in one frame and a satellite in another. */
-export async function makeTrails(dir: string, n = 12, w = 720, h = 480, opts: { brightFrame?: number; plain?: boolean } = {}): Promise<TrailsSet> {
+export async function makeTrails(dir: string, n = 12, w = 720, h = 480, opts: { brightFrame?: number; plain?: boolean; /** drifting cloud and a slowly brightening sky, as in real sequences */ clouds?: boolean } = {}): Promise<TrailsSet> {
   mkdirSync(dir, { recursive: true }); const r = rng(7); const stars = Array.from({ length: 140 }, () => ({ rad: 40 + r.f() * 520, ang: r.f() * Math.PI * 2, amp: 0.15 + r.f() ** 2 * 0.8, col: [0.8 + r.f() * 0.2, 0.85 + r.f() * 0.15, 0.8 + r.f() * 0.2] }));
   const cx = w * 0.35, cy = h * 0.2, dth = 0.012; const planeFrame = 4, satFrame = 8, dashFrame = 10; const files: string[] = []; const clean = blank(w, h);
   for (let f = 0; f < n; f++) {
@@ -42,6 +42,10 @@ export async function makeTrails(dir: string, n = 12, w = 720, h = 480, opts: { 
     if (!opts.plain && f === planeFrame) { addLine(base, 20, 300, 700, 90, 0.7, 1.4, [1, 0.3, 0.3], 14); addLine(base, 22, 306, 702, 96, 0.5, 1.2, [1, 1, 1]); }
     if (!opts.plain && f === satFrame) addLine(base, 500, 10, 640, 330, 0.35, 0.8);
     if (!opts.plain && f === dashFrame && n > dashFrame + 1) addLine(base, 60, 60, 420, 400, 0.6, 1.3, [1, 0.4, 0.3], 16); // a blinking light only: dashes, no steady trail
+    if (opts.clouds) { const ramp = f * 0.004 + (f % 5 === 3 ? 0.05 : 0); // the sky brightens, with an occasional jump (a car, the moon through a gap)
+      // Low cloud lit from below: bright, soft-edged patches that move about a tenth of the frame between exposures.
+      for (let y = 0; y < Math.floor(h * 0.86); y++) for (let x = 0; x < w; x++) { let g = ramp; for (let k = 0; k < 4; k++) { const bx = (((k * 0.31 + f * 0.09) % 1.3) - 0.15) * w, by = (0.12 + 0.19 * k) * h, sx = 45 + 12 * k, sy = 24 + 5 * k; g += (0.12 + 0.03 * k) * Math.exp(-(((x - bx) ** 2) / (2 * sx * sx) + ((y - by) ** 2) / (2 * sy * sy))); }
+        const i = (y * w + x) * 3; base.data[i] += g; base.data[i + 1] += g; base.data[i + 2] += g * 0.95; } }
     addNoise(base, 0.004, r); const p = join(dir, `trail_${String(f).padStart(3, '0')}.tif`); await saveTiff16(p, base); files.push(p);
   }
   return { dir, files, clean, w, h, planeFrame, satFrame, dashFrame };

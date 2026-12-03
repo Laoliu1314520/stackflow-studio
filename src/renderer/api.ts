@@ -42,6 +42,7 @@ class EngineClient {
   setBackground = (background: BackgroundSettings) => this.call<{ version: number; median: number[]; mad: number[] }>('setBackground', { background });
   promoteAlt = (info: ResultInfo) => this.call<ResultInfo>('promoteAlt', { info }); dropAlt = () => this.call('dropAlt');
   cancel = () => this.call('cancel');
+  scanTrails = (p: { frames: { id: string; path: string }[]; sigma: number; minLength: number; key: string; disabled?: string[] }) => this.call<{ state: 'done' | 'cancelled'; scanned: number; withTrails: number }>('scanTrails', p); cancelScan = () => this.call('cancelScan');
   openView = (src: string, path?: string) => this.call<ViewInfo>('openView', { src, path });
   tile = (src: string, level: number, tx: number, ty: number, path?: string) => this.call<{ width: number; height: number; data: ArrayBuffer }>('tile', { src, level, tx, ty, path });
   proxy = (src: string, maxSize: number, path?: string) => this.call<{ width: number; height: number; data: ArrayBuffer }>('proxy', { src, maxSize, path });
