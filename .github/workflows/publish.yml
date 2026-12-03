@@ -1,0 +1,66 @@
+name: Publish release
+on:
+  push:
+    branches: [release-files]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: release-files
+      - name: Join the pieces and verify them
+        run: |
+          cat StackFlow-Studio-Setup-1.1.0.exe.part* > StackFlow-Studio-Setup-1.1.0.exe
+          cat StackFlow-Studio-1.1.0-portable-win-x64.zip.part* > StackFlow-Studio-1.1.0-portable-win-x64.zip
+          sha256sum -c SHA256SUMS
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view v1.1.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload v1.1.0 --repo "$GITHUB_REPOSITORY" --clobber StackFlow-Studio-Setup-1.1.0.exe StackFlow-Studio-1.1.0-portable-win-x64.zip
+          else
+            gh release create v1.1.0 --repo "$GITHUB_REPOSITORY" --target main --title "StackFlow Studio 1.1.0" --notes-file RELEASE.md StackFlow-Studio-Setup-1.1.0.exe StackFlow-Studio-1.1.0-portable-win-x64.zip
+          fi
+  windows-smoke-test:
+    needs: publish
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download the installer from the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download v1.1.0 --repo $env:GITHUB_REPOSITORY --pattern "StackFlow-Studio-Setup-1.1.0.exe"
+      - name: Install silently for the current user
+        run: |
+          $p = Start-Process -FilePath ".\StackFlow-Studio-Setup-1.1.0.exe" -ArgumentList "/S" -PassThru
+          if (-not $p.WaitForExit(240000)) { $p.Kill(); throw "The installer did not finish within 4 minutes" }
+          "Installer exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "Installer failed" }
+          $dir = Join-Path $env:LOCALAPPDATA "Programs\StackFlow Studio"
+          if (-not (Test-Path (Join-Path $dir "StackFlow Studio.exe"))) { throw "StackFlow Studio.exe was not installed in $dir" }
+          "Installed files: $((Get-ChildItem $dir -Recurse -File).Count)"
+          "Start menu shortcut present: $(Test-Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\StackFlow Studio'))"
+          "Uninstaller present: $(Test-Path (Join-Path $dir 'Uninstall.exe'))"
+          Get-ChildItem $dir | Select-Object Name, Length | Format-Table -AutoSize
+      - name: Launch the application and check that it stays up with a window
+        run: |
+          $exe = Join-Path $env:LOCALAPPDATA "Programs\StackFlow Studio\StackFlow Studio.exe"
+          "File version: $((Get-Item $exe).VersionInfo.FileVersion)  Product: $((Get-Item $exe).VersionInfo.ProductName)"
+          Start-Process -FilePath $exe
+          Start-Sleep -Seconds 40
+          $procs = Get-Process -Name "StackFlow Studio" -ErrorAction SilentlyContinue
+          if (-not $procs) { throw "The application is not running 40 seconds after launch" }
+          "Processes: $($procs.Count)"
+          $procs | Select-Object Id, MainWindowTitle, @{n='MemoryMB';e={[math]::Round($_.WorkingSet64/1MB)}} | Format-Table -AutoSize
+          $win = $procs | Where-Object { $_.MainWindowTitle -ne "" }
+          if (-not $win) { throw "No process has a main window" }
+          "Main window title: $($win[0].MainWindowTitle)"
+          $data = Join-Path $env:APPDATA "StackFlow Studio"
+          "Settings folder created: $(Test-Path $data)"
+          if (Test-Path $data) { Get-ChildItem $data | Select-Object Name | Format-Table -AutoSize }
+          $procs | Stop-Process -Force
