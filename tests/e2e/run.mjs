@@ -163,7 +163,8 @@ await step('The user guide opens offline in its own window, with every chapter, 
 });
 await step('Diagnostics report saves version, hardware and the colour check, with no file or folder names in it', async () => {
   await page.keyboard.press('Control+,'); await page.waitForSelector('[data-testid=save-diagnostics]'); await page.click('[data-testid=save-diagnostics]'); await waitToast('Diagnostics report saved'); await page.keyboard.press('Escape'); await page.waitForSelector('.modal', { state: 'detached' }); await clearToasts();
-  const t = readFileSync(join(saveDir, 'StackFlow Studio diagnostics.md'), 'utf8'); for (const re of [/Version: 1\.1\.0/, /Electron \d+/, /Processor: .+logical cores/, /Viewer and export colour maths: agree/, /Thumbnail cache: /]) if (!re.test(t)) throw new Error('missing ' + re + ' in:\n' + t.slice(0, 600));
+  const t = readFileSync(join(saveDir, 'StackFlow Studio diagnostics.md'), 'utf8'); const ver = JSON.parse(readFileSync(join(process.env.SF_APP_DIR ?? '.', 'package.json'), 'utf8')).version; if (!t.includes(`Version: ${ver}`)) throw new Error(`the report does not say version ${ver}`);
+  for (const re of [/Electron \d+/, /Processor: .+logical cores/, /Viewer and export colour maths: agree/, /Thumbnail cache: /]) if (!re.test(t)) throw new Error('missing ' + re + ' in:\n' + t.slice(0, 600));
   if (/séance|sf-e2e|\.tif|\.fits|[A-Za-z]:\\|\/tmp\/|\/home\//.test(t)) throw new Error('the report contains a path or file name'); return `${t.split('\n').length} lines; ` + t.match(/Viewer and export colour maths: [^\n]+/)[0];
 });
 await step('Settings: dark theme, reduced transparency and reduced motion apply and persist', async () => {

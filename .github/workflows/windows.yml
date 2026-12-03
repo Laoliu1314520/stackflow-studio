@@ -28,12 +28,16 @@ jobs:
           node-version: 22
       - run: npm ci
       - run: npm run build
-      - name: Download the Electron runtime (the repository's npm settings skip install scripts)
+      - name: Make sure the Electron runtime is downloaded
         run: node node_modules/electron/install.js
       - run: node tests/e2e/run.mjs
       - name: Crash recovery
         if: always()
-        run: node tests/e2e/recovery.mjs
+        run: |
+          Start-Sleep -Seconds 5
+          node tests/e2e/recovery.mjs
+        env:
+          DEBUG: pw:browser*
       - uses: actions/upload-artifact@v4
         if: always()
         with:
