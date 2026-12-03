@@ -28,7 +28,20 @@ jobs:
           node-version: 22
       - run: npm ci
       - run: npm run build
+      - name: Start the application directly for a few seconds (diagnostic)
+        shell: pwsh
+        run: |
+          $env:SF_TEST_GL = 'software'; $env:SF_USER_DATA = Join-Path $env:RUNNER_TEMP 'sf-direct'
+          $p = Start-Process -FilePath "node_modules\electron\dist\electron.exe" -ArgumentList ".", "--no-sandbox", "--enable-logging" -PassThru -RedirectStandardOutput out.txt -RedirectStandardError err.txt
+          Start-Sleep -Seconds 12
+          "Exited: $($p.HasExited)  code: $($p.ExitCode)"
+          Get-Process -Name electron -ErrorAction SilentlyContinue | Select-Object Id, MainWindowTitle | Format-Table -AutoSize
+          "--- stdout"; Get-Content out.txt -ErrorAction SilentlyContinue | Select-Object -First 40
+          "--- stderr"; Get-Content err.txt -ErrorAction SilentlyContinue | Select-Object -First 60
+          Get-Process -Name electron -ErrorAction SilentlyContinue | Stop-Process -Force
       - run: node tests/e2e/run.mjs
+        env:
+          DEBUG: pw:browser*
       - name: Crash recovery
         if: always()
         run: node tests/e2e/recovery.mjs

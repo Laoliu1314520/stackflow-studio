@@ -1,17 +1,19 @@
-# StackFlow Studio 1.1 — Known limitations
+# StackFlow Studio 1.1.1 — Known limitations
 
-This document says plainly what version 1.1 does not do, what has not been verified, and how each item of the Phase 2 plan ended up. Nothing listed here as missing is shown as a working control in the application.
+This document says plainly what version 1.1.1 does not do, what has not been verified, and how each item of the Phase 2 plan ended up. Nothing listed here as missing is shown as a working control in the application.
 
 ## The four that matter most
 
 1. **Stacking runs on the processor, not the graphics card.** There is no GPU or CUDA stacking path. The graphics card draws the viewer and the interface. Settings and the diagnostics report say so. GPU load and video-memory readings appear in the processing panel only when `nvidia-smi` is present; that code path has never run on a machine with an NVIDIA card.
-2. **The application has never been started on Windows.** The installer and the executable were built on Linux and inspected (valid 64-bit Windows GUI executable, version information, icons, installer script compiles). The same application folder, with the Linux runtime swapped in, passes the end-to-end tests. Installation, first launch, shortcuts, the `.sfproj` file association, uninstallation and the finish notification on Windows are untested.
+2. **Windows testing is automated only.** WINDOWS_K_LINE On the owner's laptop, 1.1.0 was run once and failed as described in the release notes; **1.1.1 has not yet been run there**. Shortcuts, the `.sfproj` file association, uninstallation and the finish notification have not been checked on Windows.
 3. **Speed and smoothness on the target laptop are unknown.** All timings come from a 2-core cloud machine without a GPU. On it the interface thread stays free while stacking (timer lag: median 0 ms, 95th percentile under 3 ms), but frames are drawn by a software renderer at about 4 (glass panels) to 12 (solid panels) per second during stacking. Whether the interface holds 60 frames per second on an RTX 5090 laptop while stacking has not been measured.
 4. **The installer is not code-signed.** Windows SmartScreen will warn on first run.
 
 ## Photographs and formats
 
-- RAW: whatever LibRaw decodes. Nikon High Efficiency (HE / HE*) NEF compression is not supported by LibRaw; lossless-compressed and uncompressed NEF are. Tested with one Nikon D3S NEF and one Sony ARW. **No Nikon Z8 file and no ZWO ASI2600MC FITS file was available**, so neither has been tested.
+- RAW: whatever LibRaw decodes. Nikon High Efficiency (HE / HE*) NEF compression is not supported by LibRaw; lossless-compressed and uncompressed NEF are. The automated tests decode one Nikon D3S NEF and one Sony ARW. **No Nikon Z8 file and no ZWO ASI2600MC FITS file was available to the tests.**
+- Each thread that decodes RAW files keeps about 32 bytes of memory per pixel of the largest frame (about 1.4 GB for a 45-megapixel frame) for as long as the application runs a stack. The number of such threads is limited accordingly (three with 32 GB of memory and 45-megapixel frames), which also limits how fast RAW sequences decode.
+- The trail check before stacking works on reduced-size pictures (for RAW files, the camera's embedded JPEG). Very faint, very thin satellite trails can be missed by it; in Deep Sky the outlier rejection removes them anyway, in Star Trails they stay unless masked by hand.
 - RAW decoding uses LibRaw compiled to WebAssembly, which is slower than a native build. Decoding is the largest part of every stack of RAW files.
 - Calibration frames (dark, flat, bias) are applied after demosaicing, in linear RGB, not on the sensor mosaic. Colour FITS (Bayer) frames are demosaiced bilinearly.
 - 16-bit and floating-point TIFF/PNG inputs are read as sRGB / linear sRGB; embedded wide-gamut profiles are not converted. Exports are sRGB (or linear, for the 32-bit formats). There is no colour-profile choice.
@@ -20,7 +22,7 @@ This document says plainly what version 1.1 does not do, what has not been verif
 ## Stacking
 
 - **Star Trails.** No separate sky and foreground processing (the clean-background blend decides per pixel between "static" and "moving" instead). No progressive animation or timelapse export. No automatic crop. A masked trail is removed from that exposure only; the gap it leaves in the star trails is closed by the *Gap fill* blend, not by reconstructing the missing segment. Masked areas are drawn on the source frame, not marked in the result.
-- **Trail detection** is a set of geometric rules, not a trained model. Airplane versus satellite is decided by blinking or parallel lights. Meteors are detected as trails (switch the detection to *Kept* to preserve one). Two trails that cross in one exposure are separated; three or more meeting at one point may not be. Strongly curved trails (fisheye lenses) are masked as one wide band.
+- **Trail detection** is a set of geometric rules, not a trained model, and it has been tested on synthetic sequences only (with clouds, brightness changes, blinking and twin lights), not on real night-sky photographs. Airplane versus satellite is decided by blinking or parallel lights. Meteors are detected as trails (switch the detection to *Kept* to preserve one). Two trails that cross in one exposure are separated; three or more meeting at one point may not be. Strongly curved trails (fisheye lenses) are masked as one wide band.
 - **Deep Sky.** No median stacking, no drizzle or Bayer drizzle, no mosaics, no plate solving, no multi-session projects. Normalisation matches background level, not star flux. No star mask, star reduction, noise-reduction or local-contrast tools. Stretching is a midtone transfer function; there is no asinh or generalised hyperbolic stretch. Background neutralisation exists only as part of *Remove sky gradient*.
 - **Macro.** No editable depth map, no hybrid (depth-map plus pyramid) method, no ghost detection, no retouching from a chosen source slice, no local re-stacking, no 3D depth view, no output sharpening. Alignment is slice-to-slice similarity (shift, rotation, scale).
 - **Hot pixels** are removed by dark frames and by outlier rejection; they are not counted or reported per frame.
@@ -52,7 +54,7 @@ Not present: curves, clarity, dehaze, noise reduction, sharpening, rotation, vig
 | Plan section | Delivered in 1.1 | Not delivered |
 |---|---|---|
 | 1. Preserve the application | Git checkpoint, baseline tests and benchmark recorded before changes; 0.1.0 projects open in 1.1 | — |
-| 2. Quality assurance | Issue tracker; 55 numerical tests; 45 end-to-end checks driving the real application, on the development tree and on the packaged tree | Windows install and uninstall |
+| 2. Quality assurance | Issue tracker; 64 numerical tests; 48 end-to-end checks driving the real application, on the development tree and on the packaged tree; a Windows test run on every push | Uninstall on Windows |
 | 3. Frame analysis | Scores with reasons for blur, missed focus, shake, noise, over- and under-exposure, clouds or stray light, tracking error, fogging trend, duplicates; trail detection; frames that cannot be aligned are reported; every decision can be overridden; nothing is deleted | Per-frame hot-pixel report; machine-learning classifiers (not needed by the tests run) |
 | 4. Smart Auto Stack | Folder drop, type recognition, calibration-frame detection, quality selection, stack, automatic stretch, report, method comparison | Data-driven choice of algorithm and parameters |
 | 5. Star Trails | Detector handles blinking lights, twin lights, crossing trails; cloud and stray-light rejection; clean background; sky equalisation; gap fill; comet and reverse comet; gradient removal; manual masks; restore a detection | Sky/foreground segmentation, animation, timelapse, auto crop |

@@ -1,4 +1,4 @@
-# StackFlow Studio 1.1 — User guide
+# StackFlow Studio 1.1.1 — User guide
 
 StackFlow Studio combines many photographs of one scene into a single, better photograph. It has three workspaces:
 
@@ -12,8 +12,8 @@ Everything runs on your computer. Photographs are never uploaded, and your origi
 
 ## Installing
 
-- **Installer** (`StackFlow-Studio-Setup-1.1.0.exe`): installs for the current Windows user into `%LOCALAPPDATA%\Programs\StackFlow Studio`. No administrator rights are needed. It adds Start menu and desktop shortcuts and opens `.sfproj` project files with StackFlow Studio.
-- **Portable** (`StackFlow-Studio-1.1.0-portable-win-x64.zip`): unzip anywhere and run `StackFlow Studio.exe`.
+- **Installer** (`StackFlow-Studio-Setup-1.1.1.exe`): installs for the current Windows user into `%LOCALAPPDATA%\Programs\StackFlow Studio`. No administrator rights are needed. It adds Start menu and desktop shortcuts and opens `.sfproj` project files with StackFlow Studio.
+- **Portable** (`StackFlow-Studio-1.1.1-portable-win-x64.zip`): unzip anywhere and run `StackFlow Studio.exe`.
 
 The installer is not code-signed, so Windows SmartScreen will show a warning the first time; choose *More info → Run anyway*. To uninstall, use *Settings → Apps* in Windows. The uninstaller removes the program and asks before removing your settings and thumbnail cache. It never touches photographs or projects.
 
@@ -51,7 +51,20 @@ Each frame is measured when it is imported. The score (0–100) combines sharpne
 - *Identical to another file (duplicate)*
 - *Highlights clipped* / *Very dark*
 
-With **Reject outlier frames before stacking** on (the default), frames with a serious problem are left out and marked *Rejected* with the reason. This is only a mark in the project:
+### Airplane and satellite trails
+
+As soon as the files of a Star Trails or Deep Sky project have been read, every frame is compared with the frames before and after it. A straight streak that appears in one frame only is an airplane (blinking or double lights) or a satellite. This takes a few seconds for a hundred frames, because it works on reduced-size pictures (for camera RAW files, the JPEG the camera stored inside them).
+
+- The Stack tab says how many frames have a trail. The library shows the reason on each of them, and the *Artifacts* tab lists every trail, before anything is stacked.
+- **Star Trails** lets you choose what happens to those exposures:
+  - **Reject the exposure** (the default): the whole exposure is left out. Every star trail gets a short gap where it would have been. With many airplanes in a sequence the gaps add up.
+  - **Erase only the trail**: the exposure is kept and only the trail is removed from it. The star trails stay unbroken.
+- **Deep Sky** keeps such frames, because trimmed averaging and kappa-sigma clipping remove the trail while stacking. With the plain *Average* method they are rejected.
+- If the check got one wrong, switch that trail to *Kept* in the Artifacts tab, or press **P** on the frame to use it anyway.
+
+### Accepted and rejected
+
+With **Reject outlier frames before stacking** on (the default), frames with a serious problem are marked *Rejected* with the reason as soon as they have been read and checked, in all three workspaces. Only accepted frames are stacked. This is only a mark in the project:
 
 - Press **P** to bring a frame back; your decision is remembered and Auto Stack will not reject that frame again.
 - Press **X** to leave a frame out yourself.
@@ -59,14 +72,16 @@ With **Reject outlier frames before stacking** on (the default), frames with a s
 
 ## Stacking
 
-Press **Auto Stack** / **Stack** (Ctrl+Enter). The processing panel shows what is really happening: the current stage, frames done, frames accepted and rejected, trails found, processor and memory use, and a time estimate measured from the frames finished so far. **Cancel** (Esc) stops after the current frame and keeps your previous result.
+Press **Auto Stack** / **Stack** (Ctrl+Enter). The processing panel shows what is really happening: the current stage, frames done, frames accepted and rejected, trails found, processor use, the memory StackFlow Studio itself is using (and, below it, what all programs together use), and a time estimate measured from the frames finished so far. **Cancel** (Esc) stops at once and keeps your previous result.
+
+**Memory.** StackFlow Studio plans each stack from the memory that is actually free when it starts. Large camera RAW frames are decoded a few at a time (the number depends on their size and the free memory), not one per processor core. If other programs take the memory while a stack runs, it drops to one frame at a time and says so.
 
 ### Star Trails
 
 - **Blend mode**: *Lighten* (classic), *Gap fill* (closes the small breaks between exposures), *Comet* and *Reverse comet* (trails fade towards one end).
 - **Clean background**: where nothing moves, the frames are averaged instead of taking the brightest value. Sky and foreground get much less noisy; trails stay as bright.
 - **Equalise sky brightness**: compensates for the sky slowly brightening or darkening (moonrise, dusk).
-- **Detect and remove trails**: each exposure is compared with its neighbours; straight streaks that appear in only one exposure are masked. They are listed in the *Artifacts* tab as airplane (blinking or double lights) or satellite. Switch any of them to *Kept* if it is something you want, and paint your own masks with the **Mask** tool (M) for anything the detector missed.
+- **Detect and remove trails**: see *Airplane and satellite trails* above for how they are found and for the choice between rejecting the exposure and erasing only the trail. Paint your own masks with the **Mask** tool (M) for anything the check missed.
 
 ### Deep Sky
 
@@ -129,7 +144,7 @@ The histogram shows the picture as displayed. **Crop** (C) trims the picture; **
 ## Settings (Ctrl+,)
 
 - **Appearance**: light, dark or system theme; reduced motion; reduced transparency (solid panels instead of glass).
-- **Processing**: worker threads and memory for stacking. *Automatic* leaves one processor core for the interface and uses about 45% of the installed memory.
+- **Processing**: worker threads and memory for stacking. *Automatic* leaves one processor core for the interface (at most 16 worker threads) and uses at most 45% of the installed memory, and never more than most of what is free.
 - **Disk cache**: size of the thumbnail cache, with a button to clear it.
 - **When a stack finishes**: if the window is in the background, the taskbar button flashes and a notification appears. The program never shuts down or suspends the computer.
 - **Help**: keyboard shortcuts, and **Save diagnostics report…** which writes version, hardware, settings and a check that the viewer shows the same colours that export writes. The report contains no file names.

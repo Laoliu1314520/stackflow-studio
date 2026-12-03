@@ -4,6 +4,19 @@ Severity: **P0** wrong data, data loss, crash or blocked installation · **P1** 
 
 "Verified by" names the automated check that fails without the fix. Unit tests are in `tests/*.test.ts`; end-to-end checks are in `tests/e2e/`.
 
+## Found and fixed in 1.1.1
+
+Reported from the first run on a real Windows laptop (32 GB, Nikon Z8 files): memory at 31.0 of 31.1 GB two frames into a 119-frame stack, Cancel without effect, airplane detection without visible effect.
+
+| ID | Sev. | Problem and how to reproduce | Cause | Fix | Verified by |
+|---|---|---|---|---|---|
+| SF-120 | P0 | Memory grew with every camera RAW frame until the computer ran out. Stack a sequence of RAW files and watch the engine's memory. | A new RAW decoder was created per frame so that its memory would be returned when it was dropped. Dropped decoders are never collected; each kept its whole heap (measured: +430 MB per 26 MP frame). Not seen before because no test stacked more than one RAW frame. | One decoder per worker thread, reused. Workers collect garbage after each frame. | unit "a sequence of RAW frames does not grow memory from frame to frame" (12 frames, growth under 160 MB; the old code grew about 200 MB per frame) |
+| SF-121 | P0 | On a processor with many cores, a stack of large RAW frames used tens of gigabytes within seconds. | One decode was started per worker (cores − 1), each needing over 1 GB for a 45 MP frame, and the memory plan counted only the decoded picture. | RAW work runs on a few workers only, chosen from frame size and free memory; the budget starts from free memory; automatic worker count is capped at 16; a low-memory guard drops to one frame at a time. | unit tests of the pool through the RAW stack; Windows CI run; **not yet re-run on the reporting machine** |
+| SF-122 | P0 | Cancel did nothing visible for a long time during stacking. | Cancel was only looked at between frames, and gave no feedback. With slow frames (large RAW, memory exhausted) that is many seconds to minutes. | Cancel stops and replaces the workers that are in the middle of a frame; the stack ends at once. The button shows "Cancelling…". | unit "Cancel stops a stack in the middle of RAW decodes at once, and the engine stacks again afterwards" (under 0.4 s); e2e "Cancel stops a running stack at once and keeps the previous result" |
+| SF-123 | P1 | Airplane detection "did not work": nothing was flagged or rejected before stacking. | Trails were only looked for while stacking, and frames with trails were never rejected, only masked. | A scan runs as soon as frames are read; frames with trails are shown and, in Star Trails, rejected by default or have only the trail erased, as chosen. | unit tests in `tests/scan.test.ts`; e2e "Every exposure is checked for trails before stacking …", "“Erase only the trail” brings those exposures back …", "With “Reject the exposure” …" |
+| SF-124 | P1 | Under drifting cloud or a brightening sky, real trails were missed and false ones reported. | Broad brightness changes between exposures were thresholded together with thin streaks. | The broad change, measured on the neighbouring frames, is removed first. | unit "still finds them under drifting cloud and a brightening sky, and raises no false alarm" (fails with the 1.1.0 detector) |
+| SF-125 | P1 | Automatic rejection was only applied at the moment of stacking, so the library did not show beforehand what would be used. | By design in 1.1.0. | Applied as soon as frames are read and checked, in all three workspaces; kept in step when options or findings change. | e2e trail checks above; smart-import and macro e2e checks |
+
 ## Found and fixed in 1.1
 
 SF-101, SF-105, SF-111 and SF-112 were found by the end-to-end and compatibility suites; SF-103 by the benchmark; SF-109 by a unit test written before the feature reached the interface.

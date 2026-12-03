@@ -1,8 +1,31 @@
-# StackFlow Studio 1.1 Professional — Release notes
+# StackFlow Studio 1.1.1 — Release notes
 
-Version 1.1.0, built 3 December 2026. Projects saved by 0.1.0 open in 1.1.
+Version 1.1.1, built 3 December 2026. It fixes the problems found in the first run of 1.1.0 on a real Windows laptop with Nikon Z8 files: memory filling up, Cancel not responding, and airplane detection not doing anything visible. Projects from 1.1.0 and 0.1.0 open in 1.1.1.
 
-Read [KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md) before relying on this release: stacking runs on the processor only, and the application has not been started on Windows.
+## Fixed in 1.1.1
+
+### Memory filling up with camera RAW files
+- **Every RAW frame leaked its decoder's memory** (about 430 MB per 26-megapixel frame, more for larger sensors). A new decoder was created for each frame on the assumption that dropping it would free its memory; it does not. There is now one decoder per worker thread, reused for every frame. Measured over a sequence of RAW frames, memory stays flat.
+- **Too many frames were decoded at once.** One decode ran per processor core, so a 32-thread laptop started about 30 at the same moment. RAW frames are now decoded on a few threads only, chosen from the frame size and the memory that is free when the stack starts.
+- The automatic memory budget now looks at free memory, not only installed memory, and a stack that finds the computer nearly out of memory drops to one frame at a time and says so.
+- The processing panel shows the memory StackFlow Studio itself uses, separately from what all programs use.
+
+### Cancel
+- **Cancel now stops at once.** It used to wait for the frame in progress, which with large RAW frames (or a computer short of memory) meant many seconds with no sign that anything was happening. The workers in the middle of a frame are stopped and replaced; the button shows "Cancelling…" immediately. Measured in the tests: under 0.4 s in the middle of RAW decodes.
+
+### Airplane and satellite detection
+- **Frames are checked for trails before stacking**, as soon as they have been read. The library shows which frames have an airplane or satellite trail, and the Artifacts tab lists the trails. Before, detection only ran during the stack, so nothing was visible beforehand.
+- **Star Trails: "Reject the exposure" or "Erase only the trail".** By default an exposure with a trail is rejected and only accepted exposures are stacked. Rejecting leaves a short gap in the star trails for each exposure left out; "Erase only the trail" keeps the exposure and removes just the trail. The panel says how many exposures were left out and how to switch.
+- **Detection no longer fails under changing skies.** Drifting cloud or a brightening sky between exposures could hide real trails and raise false ones. The broad change between exposures is now removed before looking for thin streaks.
+- **Accepted / rejected is applied in all three workspaces** as soon as frames are read and checked, with the reason shown: trails and stray light in Star Trails; blur, cloud, trailing and duplicates in Deep Sky; shake and blur in Macro Focus. Frames you restore with P stay restored.
+
+### Verified on Windows for the first time
+- The installer was run on a Windows machine (GitHub's Windows Server 2025 runner): silent install, files and shortcuts in place, the application starts and shows its window.
+- WINDOWS_CI_LINE
+
+# StackFlow Studio 1.1 Professional — Release notes (1.1.0)
+
+Read [KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md) before relying on this release: stacking runs on the processor only.
 
 ## New
 
