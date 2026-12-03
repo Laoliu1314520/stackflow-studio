@@ -21,7 +21,8 @@ Version 1.1.1, built 3 December 2026. It fixes the problems found in the first r
 
 ### Verified on Windows for the first time
 - The installer was run on a Windows machine (GitHub's Windows Server 2025 runner): silent install, files and shortcuts in place, the application starts and shows its window.
-- WINDOWS_CI_LINE
+- The numerical tests (63 of 64 pass; one is skipped because it needs a sample file that is not in the repository), the end-to-end suite (48 of 48) and the crash-recovery test (4 of 4) now also run on a Windows machine, on every change. That machine has 4 processor cores, 16 GB of memory and no graphics card.
+- **Not yet done:** running 1.1.1 on the laptop where 1.1.0 failed, with the Nikon Z8 files. The fixes are tested with a 12-megapixel Nikon RAW file on 2 and 4 cores, not with 45-megapixel files on 32 threads.
 
 # StackFlow Studio 1.1 Professional — Release notes (1.1.0)
 
@@ -85,25 +86,27 @@ The full list with causes and the tests that guard each fix is in [ISSUES.md](IS
 - 0.1.0 projects open with their frames, selections, stacked picture and adjustments. Adjustments added in 1.1 start neutral, so the picture looks as it did. When such a project is stacked again, the stored settings are used and the stacking options added in 1.1 (clean background, sky equalisation, quality weighting, halo suppression) start at their 1.1 defaults.
 - Settings from 0.1.0 are kept.
 
-## Verification of this build
+## Verification of 1.1.1
 
 | What | Result |
 |---|---|
-| Unit and numerical tests | 55 of 55 passed |
-| End-to-end checks, development tree | 45 of 45 passed |
-| End-to-end checks, packaged application tree (Linux runtime swapped in) | 45 of 45 passed |
-| Crash recovery, development and packaged trees | 4 of 4 and 4 of 4 passed |
-| Projects made by 0.1.0, opened in 1.1 | 10 of 10 passed |
-| Windows executable and installer | Built and inspected (64-bit GUI executable, version 1.1.0.0, 7 icon sizes); **not run** |
-| Installation, launch and uninstallation on Windows | **Not run** |
+| Unit and numerical tests, Linux | 64 of 64 passed |
+| Unit and numerical tests, Windows | 63 of 64 passed, 1 skipped (sample file not in the repository) |
+| End-to-end checks, Linux, development tree | 48 of 48 passed |
+| End-to-end checks, Linux, packaged application tree | 48 of 48 passed |
+| End-to-end checks, Windows | 48 of 48 passed |
+| Crash recovery: Linux development tree, Linux packaged tree, Windows | 4 of 4 passed on each |
+| Projects made by 0.1.0, opened in 1.1.1 | 10 of 10 passed |
+| Installer on Windows: silent install, start-up with window | Passed (exit code 0, 204 files, shortcut and uninstaller present, window shown, version 1.1.1.0) |
+| The owner's laptop with Nikon Z8 files | **Not run yet** |
 
 Details, including what was not tested: [TEST-REPORT.md](TEST-REPORT.md).
 
 ## Files
 
+Download from https://github.com/Laoliu1314520/stackflow-studio/releases/tag/v1.1.1
+
 | File | Size | SHA-256 |
 |---|---|---|
-| `release/StackFlow-Studio-Setup-1.1.0.exe` (installer) | 118.0 MB | `e055c11425a000da3f0052871a6f86cfe221f20e5b7ec83eb38356ea917d580e` |
-| `release/StackFlow-Studio-1.1.0-portable-win-x64.zip` (portable) | 155.4 MB | `a420724aaaf0f2c19436be06aeeec033e923e0912ec0a33839a7d20328fd4f0b` |
-| `release/win-unpacked/` | 380 MB | the application folder both are made from |
-| `release/StackFlow-Studio-1.1.0-source.zip` | — | source code and documents of this release |
+| `StackFlow-Studio-Setup-1.1.1.exe` (installer) | 118.0 MB | `3a2717ab3a2613a4143a3a5cea7dbc6c2df78c007c479fa9d3d85fb2adc0ba8b` |
+| `StackFlow-Studio-1.1.1-portable-win-x64.zip` (portable) | 155.4 MB | `ddc284dd281be13777392b4cc8cdca248284ab096520ae4e9f9e0d520dbe6af9` |

@@ -1,5 +1,7 @@
 # StackFlow Studio 1.1 — Performance benchmarks
 
+**These measurements were taken with 1.1.0 and were not repeated for 1.1.1.** They use JPEG and TIFF frames. 1.1.1 changes how camera RAW frames are scheduled and fixes a memory leak that affected RAW frames only, neither of which these workloads exercise; it also adds one small blur per frame to trail detection. The RAW memory behaviour of 1.1.1 is covered by a test (see TEST-REPORT.md), not by a benchmark.
+
 Every number here was measured by `scripts/bench.ts` and is stored unedited in `docs/bench/*.json` (with the console logs next to them). Nothing is estimated or extrapolated.
 
 ## What was measured, and on what
