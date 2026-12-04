@@ -1,21 +1,24 @@
-# StackFlow Studio 1.1.1 — Automated test report
+# StackFlow Studio 1.2.0 — Automated test report
 
-Generated 3 December 2026 from the logs of the runs listed below. Every figure in this report comes from a run that was executed for this release; nothing is carried over from earlier builds.
+Generated 4 December 2026 from the logs of the runs listed below. Every figure in this report comes from a run that was executed for this release; nothing is carried over from earlier builds.
 
 ## Summary
 
 | Suite | What it exercises | Where it ran | Result |
 |---|---|---|---|
-| Unit and numerical tests (`npm test`) | Engines, file formats, trail detector, frame assessment, adjustments, presets, on synthetic data with known ground truth | Node v22.23.5, Linux | 64 of 64 passed |
+| Unit and numerical tests (`npm test`) | Engines, file formats, trail detector, frame assessment, adjustments, presets, and the measurements and decisions of the three tools, on synthetic data with known ground truth | Node v22.23.5, Linux | 81 of 81 passed |
 | End-to-end (`tests/e2e/run.mjs`) | The real application: Electron window, engine process, every workflow of the three workspaces | Development tree, Linux, Xvfb, software rendering | 48 of 48 passed |
 | End-to-end, packaged application | The same checks against the application folder that the Windows installer ships (`release/win-unpacked/resources/app`), with the Linux runtime and Linux image-library binary swapped in | Packaged tree, Linux, Xvfb | 48 of 48 passed |
+| Tools (`tests/e2e/tools.mjs`) | Pick the best, Sort a shoot and Make a time-lapse in the real application, including videos encoded, written to disk and played back | Development tree, Linux, Xvfb | 16 of 16 passed |
+| Tools, packaged application | The same against the packaged tree | Packaged tree, Linux, Xvfb | 16 of 16 passed |
 | Crash recovery (`tests/e2e/recovery.mjs`) | Autosave, killing the application process, recovery on restart | Development tree | 4 of 4 passed |
 | Crash recovery, packaged application | The same against the packaged tree | Packaged tree | 4 of 4 passed |
-| 0.1.0 compatibility (`tests/e2e/compat.mjs`) | Projects created and saved by running the 0.1.0 source (commit 1b63cac), opened in 1.1 | Development tree | 10 of 10 passed |
-| Unit and numerical tests **on Windows** | The same tests on GitHub's Windows Server 2025 machine (4 cores, 16 GB, no GPU), with worker threads and a real camera RAW file | Windows, GitHub Actions run 47083924683 | 63 of 64 passed, 1 skipped (needs a sample file that is not in the repository) |
+| 0.1.0 compatibility (`tests/e2e/compat.mjs`) | Projects created and saved by running the 0.1.0 source (commit 1b63cac), opened in 1.2.0 | Development tree | 10 of 10 passed |
+| Unit and numerical tests **on Windows** | The same tests on GitHub's Windows Server 2025 machine (4 cores, 16 GB, no GPU), with worker threads and a real camera RAW file | Windows, GitHub Actions run 47346146513 | 80 of 81 passed, 1 skipped (needs a sample file that is not in the repository) |
 | End-to-end **on Windows** | The real application window on Windows, development tree, software rendering | Windows, GitHub Actions | 48 of 48 passed |
+| Tools **on Windows** | Pick the best, Sort a shoot, time-lapse videos encoded and played back on Windows | Windows, GitHub Actions | 16 of 16 passed |
 | Crash recovery **on Windows** | Kill the process tree, restart, recover | Windows, GitHub Actions | 4 of 4 passed |
-| Installer **on Windows** | Silent install of the published installer, files and shortcuts present, application starts and shows its window | Windows, GitHub Actions | passed for 1.1.1: exit code 0, 204 files installed, Start menu shortcut and uninstaller present, file version 1.1.1.0, running with a main window after 40 s |
+| Installer **on Windows** | Silent install of the published installer, files and shortcuts present, application starts and shows its window | Windows, GitHub Actions | passed for 1.2.0: exit code 0, 204 files installed, Start menu shortcut and uninstaller present, file version 1.2.0.0, running with a main window titled “StackFlow Studio” |
 | Windows executable and installer, static inspection | PE headers, version resource, icons of `StackFlow Studio.exe`; the NSIS script compiles | Linux | see section 6 |
 | Uninstallation; anything on the owner's laptop; any GPU | — | — | **not run** |
 
@@ -105,6 +108,29 @@ Generated 3 December 2026 from the logs of the runs listed below. Every figure i
 - ✔ trail detector: one object, one detection: two lights of one aircraft that run together are one detection
 - ✔ trail detector: one object, one detection: a short trail lying along a longer one at a clearly different angle is kept
 
+**`tests/tools.test.ts`** — 11 of 11 passed
+
+- ✔ measuring a photograph: sharpness: about 2 for crisp detail, falling toward 1 as the picture is blurred, whatever the noise and the brightness
+- ✔ measuring a photograph: exposure and fingerprint: burnt-out and black areas are measured; the same scene has nearly the same fingerprint, another scene does not
+- ✔ measuring a photograph: a video frame fills the requested size, keeps the middle of the picture, and applies the brightness factor
+- ✔ picking the best shots: groups shots of one scene taken close together, and nothing else
+- ✔ picking the best shots: keeps the sharpest of similar shots, rejects blurred and burnt-out ones, and says why
+- ✔ picking the best shots: a dark night-sky photograph is not rejected for being dark
+- ✔ picking the best shots: the colour-label sidecar is well-formed XMP with the label and nothing else
+- ✔ sorting a shoot: finds a night-sky sequence, a time-lapse, a burst, an exposure bracket and the single shots
+- ✔ sorting a shoot: a change of lens, ISO or rhythm ends a series; three long exposures are not yet a sequence
+- ✔ time-lapse flicker: single frames that jump are brought back to their neighbours; a slow sunset stays
+- ✔ the engine measures real files: scans a folder of pictures: capture data, measurements and thumbnails arrive per file; a broken file is reported, not fatal
+
+**`tests/trailreal.test.ts`** — 6 of 6 passed
+
+- ✔ trail detection on realistic sequences: a plain dense star field raises no alarm in any frame, including the first and the last
+- ✔ trail detection on realistic sequences: a faint aircraft that moves 58 px per frame is found in every frame it crosses, and nowhere else
+- ✔ trail detection on realistic sequences: a bright aircraft crossing the frame in one exposure is found in that frame only: no pale ghost in the frames before and after
+- ✔ trail detection on realistic sequences: a satellite in the first frame and one in the last frame are found although those frames have one neighbour only
+- ✔ trail detection on realistic sequences: wisps of cloud that drift between exposures are not taken for trails, and a real trail beside them still is
+- ✔ trail detection on realistic sequences: a roofline against a sky that brightens for one exposure is not a trail
+
 **`tests/trails.test.ts`** — 4 of 4 passed
 
 - ✔ star trails: lighten-blends all frames and matches the artifact-free ground truth after trail removal
@@ -114,11 +140,13 @@ Generated 3 December 2026 from the logs of the runs listed below. Every figure i
 
 ## 2a. End-to-end on Windows
 
-The same script as section 2, run by GitHub Actions on a Windows Server 2025 machine. This is the first time the stacking engines, the trail check, cancel and the file handling ran on Windows.
+The same script as section 2, run by GitHub Actions on a Windows Server 2025 machine.
+
+Two earlier Windows runs for this release (47340418532 and 47343294068) passed 47 of 48: in the Deep Sky step the test pressed *Stack* while the trail check was still running and gave the processing panel 15 s to appear. The check takes longer than in 1.1.1, and the application runs it before it starts the stack, which is intended. The test now waits for it; the application was not changed. Run 47346146513 is the one reported here.
 
 48 of 48 passed. Same checks and same outcomes as section 2 (Linux).
 
-- Auto Stack runs with a live processing panel: real stage, counts, CPU and memory, growing progress: pass — progress 0→7→14→21→29→50→57→64→71→79→86→100%; UI frame time median 93.7 ms, p95 156.3 ms, max 328 ms over 65 frames
+- Auto Stack runs with a live processing panel: real stage, counts, CPU and memory, growing progress: pass — progress 0→7→14→21→29→57→64→71→79→86→100%; UI frame time median 46.9 ms, p95 93.7 ms, max 172 ms over 73 frames
 - Cancel stops a running stack at once and keeps the previous result: pass
 - Every exposure is checked for trails before stacking: the three with an airplane or a satellite are rejected, with the reason shown: pass — All 14, Accepted 11, Rejected 3; reasons: Airplane trail, Satellite trail, Airplane trail
 - Source photographs are untouched: every imported file has the same bytes and timestamp as before, and no file was added to or removed from their folders: pass — 51 files in 4 folders verified
@@ -127,14 +155,16 @@ The same script as section 2, run by GitHub Actions on a Windows Server 2025 mac
 
 | # | Check | Result | What was observed |
 |---|---|---|---|
-| 1 | An autosave file is written while there are unsaved changes | pass | f149b422-6988-4aa6-a89d-7cca160c28de.json |
-| 2 | After the application was killed, Home offers the unsaved work | pass | Unsaved work found: Macro Focus Dec 3 Macro Focus, 7 frames, last autosaved Dec 3, 2026, 10:26 AM. The stacked image itself is not autosaved. Discard Recover |
+| 1 | An autosave file is written while there are unsaved changes | pass | b3780730-a627-46f9-bdec-5b84b9325a73.json |
+| 2 | After the application was killed, Home offers the unsaved work | pass | Unsaved work found: Macro Focus Dec 4 Macro Focus, 7 frames, last autosaved Dec 4, 2026, 1:49 PM. The stacked image itself is not autosaved. Discard Recover |
 | 3 | Recovering restores the frames and the selections made before the crash | pass | Rejected 1 |
-| 4 | The recovered project stacks normally | pass | Last stack 6 frames fused (pyramid, halo suppression). 900 × 675 px, Dec 3, 2026, 10:26 AM. Took 8 s. Report Compare a m |
+| 4 | The recovered project stacks normally | pass | Last stack 6 frames fused (pyramid, halo suppression). 900 × 675 px, Dec 4, 2026, 1:49 PM. Took 6 s. Report Compare a me |
 
 ## 2. End-to-end, development tree
 
 Playwright drives the real application through its interface. Native file dialogs are replaced by test hooks that return prepared paths; everything else is the shipping code. Source folders contain spaces and non-ASCII characters (`星空 séance 01`); the save folder is `saved ñ 夜`.
+
+On the final code this suite was run twice on the development tree. The first time, other work was using the same two processor cores (hashing the release files, a second test chain): 47 of 48, check 38 failed because the comparison bar was still on screen 0.6 s after *Use this result*, which is all the test allows for its closing animation. The second time it ran alone: 48 of 48, the table below. The same check passed on the packaged tree and on Windows. The first run is mentioned because it happened.
 
 | # | Check | Result | What was observed |
 |---|---|---|---|
@@ -147,8 +177,8 @@ Playwright drives the real application through its interface. Native file dialog
 | 7 | Selecting a frame loads it in the viewer at full resolution | pass |  |
 | 8 | Reject (X), restore (P), undo and redo | pass |  |
 | 9 | Arrow keys move through frames | pass |  |
-| 10 | Auto Stack runs with a live processing panel: real stage, counts, CPU and memory, growing progress | pass | progress 0→7→14→21→29%; UI frame time median 333.4 ms, p95 683.2 ms, max 683 ms over 10 frames |
-| 11 | Stack finishes: result shown, report lists frames used and trails removed | pass | Last stack 14 frames blended (lighten, clean background), 3 trails masked. 1200 × 800 px, Dec 3, 2026, 6:30 PM. Took 3 s, background noise 3.6× lower than one frame. Rep… |
+| 10 | Auto Stack runs with a live processing panel: real stage, counts, CPU and memory, growing progress | pass | progress 0→7→14→21→29→93%; UI frame time median 316.7 ms, p95 483.3 ms, max 483 ms over 9 frames |
+| 11 | Stack finishes: result shown, report lists frames used and trails removed | pass | Last stack 14 frames blended (lighten, clean background), 3 trails masked. 1200 × 800 px, Dec 4, 2026, 10:02 PM. Took 3 s, background noise 3.6× lower than one frame. Re… |
 | 12 | A finished stack raises the background notification with the real summary | pass | Stack finished: 14 frames blended (lighten, clean background), 3 trails masked |
 | 13 | Artifacts tab lists the two airplanes and the satellite; one can be switched to Kept | pass |  |
 | 14 | Detected trail is drawn on its source frame | pass |  |
@@ -160,25 +190,25 @@ Playwright drives the real application through its interface. Native file dialog
 | 20 | Pixel inspector shows position and values under the pointer | pass | Position 605, 441 Red 3.63% Green 3.89% Blue 4.76% |
 | 21 | Crop tool sets a crop that can be undone | pass | 667 × 400 |
 | 22 | Heal tool retouches the stacked image; undo removes the stroke | pass |  |
-| 23 | Export a 16-bit TIFF with adjustments and crop; the file is valid | pass | Star Trails Dec 3.tif: 667×400, 16-bit, ICC profile embedded |
+| 23 | Export a 16-bit TIFF with adjustments and crop; the file is valid | pass | Star Trails Dec 4.tif: 667×400, 16-bit, ICC profile embedded |
 | 24 | Save the project; project and image data are written | pass |  |
 | 25 | Home lists the saved project; opening it restores frames, result, crop and adjustments | pass |  |
 | 26 | Cancel stops a running stack at once and keeps the previous result | pass |  |
 | 27 | A corrupt file is reported in the library and does not block stacking | pass | shown as: Input file contains unsupported image format |
 | 28 | If the engine process dies, the app restarts it, says so, and stacking works again | pass |  |
 | 29 | Deep Sky project in Professional mode with kappa-sigma, darks and flats | pass |  |
-| 30 | Deep Sky stack: calibration, alignment, rejection; satellite trails reported; auto stretch applied | pass | Last stack 8 frames aligned and stacked (kappa-sigma 2.5, quality-weighted), 2 trails rejected. 1000 × 750 px, Dec 3, 2026, 6:36 PM. Took 11 s, total exposure 4 min 0 s,… |
+| 30 | Deep Sky stack: calibration, alignment, rejection; satellite trails reported; auto stretch applied | pass | Last stack 8 frames aligned and stacked (kappa-sigma 2.5, quality-weighted), 2 trails rejected. 1000 × 750 px, Dec 4, 2026, 10:07 PM. Took 9 s, total exposure 4 min 0 s,… |
 | 31 | Presets: a built-in preset applies its settings and undoes; settings can be saved under a name and applied again | pass | 4 built-in Deep Sky presets; saved “Żółć night set” to the application settings |
 | 32 | Macro Focus: Auto Stack fuses the slices and suggests a crop | pass |  |
 | 33 | Smart import sorts a mixed folder: lights, darks and flats are recognised and the type is identified | pass | Recognised as Deep Sky Dismiss FITS frames from an astronomy camera: Deep Sky 6 dark frames recognised (no light reached the sensor) 6 flat frames recognised (evenly lit… |
 | 34 | The recognised type can be overridden, and switched back | pass |  |
 | 35 | Every frame has a score with reasons: a blurred frame, trailed stars and a duplicate file are explained | pass | Stars are 1.4× wider than typical (focus drift, dew or wind) \| Stars are stretched in one direction (tracking error or shake) \| Duplicate of light_000 (copy).fits |
 | 36 | Auto Stack leaves the flawed frames out with their reasons; a frame the user restores is kept next time | pass | first stack used 7 of 10, after restoring one frame 8 of 10 |
-| 37 | Processing report lists result, timing, total exposure, measured noise gain and the rejected frames; it saves as a file | pass | Deep Sky Dec 3 report.md, 1515 characters |
+| 37 | Processing report lists result, timing, total exposure, measured noise gain and the rejected frames; it saves as a file | pass | Deep Sky Dec 4 report.md, 1516 characters |
 | 38 | Another stacking method can be compared side by side and adopted | pass | Plain average / Current result |
 | 39 | Sky-gradient removal switches on, updates the image statistics, and undoes | pass |  |
 | 40 | Thumbnail cache can be measured and cleared from Settings | pass | 0.8 MB in 103 files → 0.0 MB in 1 files |
-| 41 | The user guide opens offline in its own window, with every chapter, and closes again | pass | 12 chapters, 34 table rows; window “StackFlow Studio — User guide” |
+| 41 | The user guide opens offline in its own window, with every chapter, and closes again | pass | 13 chapters, 34 table rows; window “StackFlow Studio — User guide” |
 | 42 | Diagnostics report saves version, hardware and the colour check, with no file or folder names in it | pass | 25 lines; Viewer and export colour maths: agree — largest difference 0.5 of 255 over 2560 test colours (renderer: ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzer… |
 | 43 | Settings: dark theme, reduced transparency and reduced motion apply and persist | pass |  |
 | 44 | Tab collapses every panel to maximise the photograph, and brings them back | pass | viewer width 850 → 1440 px |
@@ -197,48 +227,48 @@ Playwright drives the real application through its interface. Native file dialog
 
 | # | Check | Result | What was observed |
 |---|---|---|---|
-| 1 | An autosave file is written while there are unsaved changes | pass | 7745fd87-2fbc-4a2d-a6e9-57d3d65bea6b.json |
-| 2 | After the application was killed, Home offers the unsaved work | pass | Unsaved work found: Macro Focus Dec 3 Macro Focus, 7 frames, last autosaved Dec 3, 2026, 6:43 PM. The stacked image itself is not autosaved. Discard Recover |
+| 1 | An autosave file is written while there are unsaved changes | pass | bcc24f40-dcca-47ed-adb4-b8ae413f1351.json |
+| 2 | After the application was killed, Home offers the unsaved work | pass | Unsaved work found: Macro Focus Dec 4 Macro Focus, 7 frames, last autosaved Dec 4, 2026, 9:55 PM. The stacked image itself is not autosaved. Discard Recover |
 | 3 | Recovering restores the frames and the selections made before the crash | pass | Rejected 1 |
-| 4 | The recovered project stacks normally | pass | Last stack 6 frames fused (pyramid, halo suppression). 900 × 675 px, Dec 3, 2026, 6:43 PM. Took 4 s. Report Compare a me |
+| 4 | The recovered project stacks normally | pass | Last stack 6 frames fused (pyramid, halo suppression). 900 × 675 px, Dec 4, 2026, 9:55 PM. Took 4 s. Report Compare a me |
 
 **Packaged tree**
 
 | # | Check | Result | What was observed |
 |---|---|---|---|
-| 1 | An autosave file is written while there are unsaved changes | pass | 19edd37e-3974-4edd-b3cc-49a900de07eb.json |
-| 2 | After the application was killed, Home offers the unsaved work | pass | Unsaved work found: Macro Focus Dec 3 Macro Focus, 7 frames, last autosaved Dec 3, 2026, 6:43 PM. The stacked image itself is not autosaved. Discard Recover |
+| 1 | An autosave file is written while there are unsaved changes | pass | c00345d2-262d-4f69-b512-44b7b5adcdf4.json |
+| 2 | After the application was killed, Home offers the unsaved work | pass | Unsaved work found: Macro Focus Dec 4 Macro Focus, 7 frames, last autosaved Dec 4, 2026, 9:18 PM. The stacked image itself is not autosaved. Discard Recover |
 | 3 | Recovering restores the frames and the selections made before the crash | pass | Rejected 1 |
-| 4 | The recovered project stacks normally | pass | Last stack 6 frames fused (pyramid, halo suppression). 900 × 675 px, Dec 3, 2026, 6:43 PM. Took 5 s. Report Compare a me |
+| 4 | The recovered project stacks normally | pass | Last stack 6 frames fused (pyramid, halo suppression). 900 × 675 px, Dec 4, 2026, 9:19 PM. Took 4 s. Report Compare a me |
 
 ## 5. Projects from 0.1.0
 
-The 0.1.0 source was checked out from its commit, built, and used to create and save a Star Trails and a Deep Sky project through its own interface. Those files were then opened in 1.1.
+The 0.1.0 source was checked out from its commit, built, and used to create and save a Star Trails and a Deep Sky project through its own interface. Those files were then opened in 1.2.0.
 
 | # | Check | Result | What was observed |
 |---|---|---|---|
-| 1 | Deep Sky Dec 3.sfproj (deepsky, 8 frames): the file is in the 0.1.0 format | pass | adjustments: exposure, contrast, blacks, whites, stretch, saturation, temperature, tint |
-| 2 | Deep Sky Dec 3.sfproj (deepsky, 8 frames): opens with its frames, stacked result and adjustments | pass | exposure 0, stretch 0.202; 1000 × 750 px result shown |
-| 3 | Deep Sky Dec 3.sfproj (deepsky, 8 frames): the controls added in 1.1 start neutral, change the picture, and undo restores it exactly | pass | mean 100.3 → 123.3 with Shadows +0.6 → 100.3 after undo |
-| 4 | Deep Sky Dec 3.sfproj (deepsky, 8 frames): exports a valid 16-bit TIFF | pass | 1000 × 750, 16-bit |
-| 5 | Deep Sky Dec 3.sfproj (deepsky, 8 frames): stacks again with the 1.1 engine: stored settings kept, options added in 1.1 at their defaults | pass | Last stack 8 frames aligned and stacked (trimmed average). 1000 × 750 px, Dec 3, 2026, 6:44 PM. Took 5 s, total exposure 4 min 0 s, background noise 3 |
-| 6 | Star Trails Dec 3.sfproj (trails, 14 frames): the file is in the 0.1.0 format | pass | adjustments: exposure, contrast, blacks, whites, stretch, saturation, temperature, tint |
-| 7 | Star Trails Dec 3.sfproj (trails, 14 frames): opens with its frames, stacked result and adjustments | pass | exposure 0.4, stretch 0; 1200 × 800 px result shown |
-| 8 | Star Trails Dec 3.sfproj (trails, 14 frames): the controls added in 1.1 start neutral, change the picture, and undo restores it exactly | pass | mean 69.8 → 97.1 with Shadows +0.6 → 69.8 after undo |
-| 9 | Star Trails Dec 3.sfproj (trails, 14 frames): exports a valid 16-bit TIFF | pass | 1200 × 800, 16-bit |
-| 10 | Star Trails Dec 3.sfproj (trails, 14 frames): stacks again with the 1.1 engine: stored settings kept, options added in 1.1 at their defaults | pass | Last stack 11 frames blended (lighten, clean background), 0 trails masked. 1200 × 800 px, Dec 3, 2026, 6:45 PM. Took 2 s, background noise 3.2× lower |
+| 1 | Deep Sky Dec 4.sfproj (deepsky, 8 frames): the file is in the 0.1.0 format | pass | adjustments: exposure, contrast, blacks, whites, stretch, saturation, temperature, tint |
+| 2 | Deep Sky Dec 4.sfproj (deepsky, 8 frames): opens with its frames, stacked result and adjustments | pass | exposure 0, stretch 0.202; 1000 × 750 px result shown |
+| 3 | Deep Sky Dec 4.sfproj (deepsky, 8 frames): the controls added in 1.1 start neutral, change the picture, and undo restores it exactly | pass | mean 100.3 → 123.3 with Shadows +0.6 → 100.3 after undo |
+| 4 | Deep Sky Dec 4.sfproj (deepsky, 8 frames): exports a valid 16-bit TIFF | pass | 1000 × 750, 16-bit |
+| 5 | Deep Sky Dec 4.sfproj (deepsky, 8 frames): stacks again with the 1.1 engine: stored settings kept, options added in 1.1 at their defaults | pass | Last stack 8 frames aligned and stacked (trimmed average). 1000 × 750 px, Dec 4, 2026, 9:06 PM. Took 4 s, total exposure 4 min 0 s, background noise 3 |
+| 6 | Star Trails Dec 4.sfproj (trails, 14 frames): the file is in the 0.1.0 format | pass | adjustments: exposure, contrast, blacks, whites, stretch, saturation, temperature, tint |
+| 7 | Star Trails Dec 4.sfproj (trails, 14 frames): opens with its frames, stacked result and adjustments | pass | exposure 0.4, stretch 0; 1200 × 800 px result shown |
+| 8 | Star Trails Dec 4.sfproj (trails, 14 frames): the controls added in 1.1 start neutral, change the picture, and undo restores it exactly | pass | mean 69.8 → 97.1 with Shadows +0.6 → 69.8 after undo |
+| 9 | Star Trails Dec 4.sfproj (trails, 14 frames): exports a valid 16-bit TIFF | pass | 1200 × 800, 16-bit |
+| 10 | Star Trails Dec 4.sfproj (trails, 14 frames): stacks again with the 1.1 engine: stored settings kept, options added in 1.1 at their defaults | pass | Last stack 11 frames blended (lighten, clean background), 0 trails masked. 1200 × 800 px, Dec 4, 2026, 9:07 PM. Took 2 s, background noise 3.2× lower |
 
 ## 6. Windows build artefacts, static inspection
 
 ```
 release/win-unpacked/StackFlow Studio.exe
   machine: 0x8664 (x64) | subsystem: 2 (Windows GUI)
-  version strings: {'ProductName': 'StackFlow Studio', 'FileDescription': 'StackFlow Studio', 'FileVersion': '1.1.1.0', 'ProductVersion': '1.1.1.0', 'OriginalFilename': 'StackFlow Studio.exe'}
+  version strings: {'ProductName': 'StackFlow Studio', 'FileDescription': 'StackFlow Studio', 'FileVersion': '1.2.0.0', 'ProductVersion': '1.2.0.0', 'OriginalFilename': 'StackFlow Studio.exe'}
   icon images: 7
-release/StackFlow-Studio-Setup-1.1.1.exe
-  size: 118.0 MB | sha256: 3a2717ab3a2613a4143a3a5cea7dbc6c2df78c007c479fa9d3d85fb2adc0ba8b
-release/StackFlow-Studio-1.1.1-portable-win-x64.zip
-  size: 155.4 MB | sha256: ddc284dd281be13777392b4cc8cdca248284ab096520ae4e9f9e0d520dbe6af9
+release/StackFlow-Studio-Setup-1.2.0.exe
+  size: 118.0 MB | sha256: 9429e99118bb568cba36fecfdc67845527dc9f73b2921c006a6c0e55cf8ef231
+release/StackFlow-Studio-1.2.0-portable-win-x64.zip
+  size: 155.4 MB | sha256: eea466d4597a08b874999b340d8fa1f916d9efd0195e76fecb5c2680522a6af7
 ```
 
 This shows that the files are well-formed Windows programs carrying the right identity. It does not show that they run.
@@ -247,12 +277,63 @@ This shows that the files are well-formed Windows programs carrying the right id
 
 Not run for this build.
 
-## 8. Tested and not tested
+## 8. Trail detection on real photographs
+
+The unit tests above use drawn sequences, where the right answer is known exactly. This section is the other half: real night photographs by other people, taken from public repositories for this measurement. They are not included with the program or its source. The script is `scripts/run-eval.mjs`; it runs the same scan the application runs (`engine.scanTrails`, default settings: threshold 6 σ, shortest trail 3%) and compares the result with marks made by hand.
+
+A marked streak counts as found when at least half of its length lies within 14 pixels (plus half the detection's width) of a detection. A detection counts as "not on a marked streak" when less than 30% of it lies near any mark.
+
+**Sequence A: 19 frames, Sony a7S II, 4240 × 2832, dense star field, 240 streaks marked by hand** (test data of the open-source "nighttime timelapse airplane remover"; the marks are its authors').
+
+| | 1.1.1 | 1.2.0 |
+|---|---|---|
+| Marked streaks found | 0 of 240 | 159 of 240 (66.3%; 66.4% by length) |
+| Frames with a marked streak that were flagged | 0 of 19 | 19 of 19 |
+| Detections not on a marked streak | – | 26 of 186 (14.0%) |
+| Time for the scan (2 processor cores) | 1.9 s per frame | 1.4 s per frame |
+
+By length of the marked streak (pixels of the full picture): under 40: 1 of 21; 40 to 100: 11 of 13; 100 to 250: 88 of 113; 250 to 600: 52 of 82; over 600: 7 of 11. Looking at the pictures, several of the 26 unmarked detections are real streaks that were not marked, and a few are on the lit foreground; they were not counted one by one.
+
+Every frame of this sequence has between 7 and 21 marked streaks, so "19 of 19 frames flagged" is an easy target here and says little about frames with a single faint streak.
+
+**Sequence B: 32 frames, Canon 5D Mark IV, 2000 × 1333, 60 s exposures, fast low cloud lit from below, no marks** (sample data of an open-source star-trail merger). The detections were looked at one by one. 12 frames were flagged. In 7 of them an aircraft or satellite can be seen (one long trail through two frames, a slower one through five frames, one of them a row of dots from a blinking light); all 7 are flagged. Of the other 25 frames, 5 are flagged: 3 show a thin bright horizontal line low in the cloud at the same place (possibly a real distant light, possibly not), 2 are false alarms (a row of stars taken for a blinking light). Before the sharp-edge and plain-sky checks were added, every one of the 32 frames was flagged, on wisps of cloud.
+
+**Sequence C: 84 frames, 364 × 547, heavily compressed, a palm tree moving in the wind in the foreground, no marks** (sample data of an open-source web star-trail tool). No frame is flagged. Without the noise floor for 8-bit pictures and the checks above, 44 frames were flagged, on compression blocks and moving fronds.
+
+**Not measured:** the owner's own 110-frame Nikon Z8 sequence (the report that 1.1.1 caught about 10 of about 50 airplane frames comes from there); raw files (the three sequences are JPEGs; for raw files the scan uses the JPEG the camera stores inside them); fisheye lenses; exposures of several minutes.
+
+## 9. The tools in the real application
+
+| # | Check | Result | What was observed |
+|---|---|---|---|
+| 1 | The start page offers the three tools | pass | Pick the best, Sort a shoot, Make a time-lapse |
+| 2 | Pick the best: a folder is measured and every photograph gets a verdict with its reason | pass | 3 keep · 1 maybe · 4 reject |
+| 3 | A verdict can be overruled, and the strictness slider moves the limits | pass | Your choice (suggested: reject, softer than the best of 3 similar shots) |
+| 4 | Copy the keepers: copies land in “StackFlow picks”, originals stay where they are | pass | A2.jpg, B1.jpg, R1.NEF |
+| 5 | Colour labels: an .xmp file beside each raw file; an existing sidecar is not overwritten; JPEGs get none | pass | Colour labels written for 1 raw file: green to keep, yellow for maybe, red to reject. 1 already had an .xmp file, left as it was. 6 files that are not raw got n |
+| 6 | Move the rejects: asks first; on yes they move to “Rejected by StackFlow” unchanged, nothing is deleted | pass | A1.jpg, A3.jpg, C1.jpg, D1.jpg |
+| 7 | Sort a shoot: finds the night-sky sequence, the time-lapse, the exposure bracket and the single shots | pass | night: 8 exposures of 20 s, 09:00 PM to 09:02 PM \| interval: 12 frames, one every 5 s, 09:17 PM to 09:18 PM \| bracket: 3 frames from 1/500 s to 1/30 s \| single: 2 photog… |
+| 8 | A series can be copied into its own folder | pass | Exposure bracket 2125: hdr_125.jpg, hdr_30.jpg, hdr_500.jpg |
+| 9 | The night-sky sequence opens in Star Trails with all its frames | pass |  |
+| 10 | Make a time-lapse: the frames become a video file that plays, with the right size, length and frame order | pass | Saved Time-lapse.mp4: 1920 × 1080, 24 frames per second, 0.5 s, 0.3 MB, H.264 in an MP4 file. Frame brightness 91 to 93 of 255. |
+| 11 | Without flicker correction the bright frame is visible in the video (the correction above is real) | pass | brightest frame 21 levels above the typical one |
+| 12 | Growing star trails: every frame keeps the brightest of all frames so far, so the video only gets brighter | pass | brightness 93 rising to 104 |
+| 13 | The WebM (VP9) path, used where H.264 cannot be encoded, also produces a video that plays | pass | first video was MP4; WebM 157 KB |
+| 14 | Vertical video for phones: 1080 × 1920 | pass |  |
+| 15 | Cancel during encoding: stops, leaves no partial file, and the video that was already there is untouched | pass | earlier Time-lapse.mp4 unchanged |
+| 16 | No source photograph was changed or deleted: every file has the same bytes, in its original place or in the subfolder it was moved to | pass | 34 files checked |
+
+On Windows (GitHub Actions): 16 of 16 passed.
+
+- Make a time-lapse: the frames become a video file that plays, with the right size, length and frame order: pass — Saved Time-lapse.mp4: 1920 × 1080, 24 frames per second, 0.5 s, 0.3 MB, H.264 in an MP4 file. Frame brightness 91 to 93 of 255.
+- The WebM (VP9) path, used where H.264 cannot be encoded, also produces a video that plays: pass — first video was MP4; WebM 157 KB
+
+## 10. Tested and not tested
 
 | Area | Tested by an automated run for this release | Not tested |
 |---|---|---|
 | Stacking correctness | All three engines against synthetic data with known ground truth: alignment to sub-pixel accuracy, noise reduction against 1/√N, trail removal against an artifact-free reference, calibration, focus fusion against the best physically possible composite; worker threads give the same pixels as the single-threaded path | Real night-sky or macro sequences (none were available); 45.7 MP frames |
-| Trail detection | Steady, blinking, twin-light, crossing and curved trails; cloud patches refused; per-frame reporting in deep-sky kappa-sigma | Real aircraft and satellite trails; meteors; fisheye lenses |
+| Trail detection | Steady, blinking, twin-light, crossing and curved trails; a faint trail that carries on from frame to frame in a dense star field; first and last frame; cloud wisps, cloud patches and a roofline against a brightening sky refused; no ghost beside a bright trail; per-frame reporting in deep-sky kappa-sigma. **On real photographs:** three sequences by other people, one with 240 hand-marked streaks (section 8) | The owner's sequence; raw files in the real-photograph measurement; meteors; fisheye lenses; exposures of several minutes |
 | Frame assessment | Blur, cloud, trailed stars, duplicates, shake, fogging trend, stray light, on measured files and on constructed measurements | Real frames with real defects |
 | File formats | TIFF 8/16/32-float, PNG 16, JPEG, FITS float round-trips; ICC profiles; corrupt and mislabelled files; one Nikon D3S NEF and one Sony ARW decoded to linear RGB with metadata | Nikon Z8 NEF, HE/HE* compression, ZWO ASI FITS, other cameras |
 | Exports | 16-bit TIFF with crop, adjustments and profile; every format written and read back | Opening the exports in third-party software |
@@ -264,5 +345,8 @@ Not run for this build.
 | Performance | Benchmarks at 10, 50, 100, 300, 500 frames (see BENCHMARKS.md); interface-thread lag during stacking | Any GPU; the target laptop; frame rate on real graphics hardware |
 | Packaging and Windows | Application folder assembled; executable branded and inspected; installer compiled; the packaged application tree run end to end with a Linux runtime; on a Windows machine: silent install, start-up with window, the unit suite and the end-to-end suite | The owner's laptop (where 1.1.0 failed and 1.1.1 has not run yet); uninstaller; file association; SmartScreen behaviour; the finish notification |
 | Camera RAW in sequence | Memory over 12 RAW frames stays flat; Cancel in the middle of RAW decodes takes under 0.4 s; both also on Windows | 45-megapixel frames; a 32-thread processor; 100 and more RAW frames |
-| Trail check | Synthetic sequences with steady, blinking and twin-light aircraft and a satellite, with and without strong drifting cloud and a brightening sky; reject and erase policies through the interface | Real night-sky photographs |
+| Trail check in the application | Synthetic sequences with steady, blinking and twin-light aircraft and a satellite, with and without strong drifting cloud and a brightening sky; reject and erase policies through the interface | The real-photograph sequences through the interface (they were run through the engine's scan directly) |
+| Pick the best | Sharpness measure against pictures blurred by known amounts, with noise, at different brightness and on different subjects; burnt-out and black areas; scene fingerprint; grouping; every verdict and its wording; overruling; copy, move (after asking) and colour-label files written and checked on disk; nothing overwritten, nothing deleted; a Nikon NEF measured through its embedded preview | Faces, eyes, composition (not judged at all); a real shoot of hundreds of files; the labels inside Lightroom or Bridge |
+| Sort a shoot | Night-sky sequence, time-lapse, rapid series, exposure bracket and single shots from capture data written into test files the way a camera writes it; change of lens or rhythm ends a series; copy to a folder; opening a sequence in Star Trails | Real card contents; cameras that write capture data differently; panoramas (not recognised) |
+| Make a time-lapse | Videos encoded in the application, written to disk and played back: size, duration, brightness of every frame; flicker correction on and off; growing trails; H.264 in MP4 and VP9 in WebM; vertical format; cancel leaves no file | 4K; sequences of hundreds of frames; raw files as frames; playback in other programs; hardware encoders |
 
