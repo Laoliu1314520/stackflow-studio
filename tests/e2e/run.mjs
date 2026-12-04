@@ -21,7 +21,8 @@ const tab = (name) => page.locator('.side.right .seg button', { hasText: name })
 const importFiles = async (files, expectLights) => { setOpen(files); await page.keyboard.press('Control+i'); await page.waitForFunction((n) => document.querySelector('.side.left .seg button')?.textContent === `All ${n}`, expectLights, { timeout: 30000 }); await page.waitForFunction(() => !document.querySelector('[data-testid=stack-button]')?.disabled, null, { timeout: 120000 }); await scanned(); };
 // The frames are checked for trails by themselves once they are read; wait until that has finished (Macro Focus has no such check).
 const scanned = () => page.waitForFunction(() => { const h = document.querySelector('[data-testid=stack-hint]')?.textContent ?? '', t = document.querySelector('[data-testid=trail-status]')?.textContent; return /will be used/.test(h) && !document.querySelector('[data-testid=stack-button]')?.disabled && (t === undefined || t === null || !/not been checked/.test(t)); }, null, { timeout: 180000 });
-const stack = async () => { await page.click('[data-testid=stack-button]'); await page.waitForSelector('[data-testid=hud]', { timeout: 15000 }); };
+// The Stack button is disabled while the frames are still being checked for trails; a click then would do nothing, so wait for it first.
+const stack = async () => { await page.waitForFunction(() => { const b = document.querySelector('[data-testid=stack-button]'); return !!b && !b.disabled; }, null, { timeout: 180000 }); await page.click('[data-testid=stack-button]'); await page.waitForSelector('[data-testid=hud]', { timeout: 15000 }); };
 const stackDone = () => page.waitForSelector('[data-testid=hud]', { state: 'detached', timeout: 300000 });
 const viewerBox = () => page.locator('[data-testid=viewer]').boundingBox();
 // frame-time probe: how smoothly the UI thread runs while the engine works
