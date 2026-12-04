@@ -18,7 +18,7 @@ import { kindOf } from './decode';
 import { confirmTrails, type Candidate } from './streaks';
 import { Pool } from './pool';
 import { applyStroke } from './retouch';
-import type { AnalyzeResult, DecodeResult, ScanProxy } from './tasks';
+import type { AnalyzeResult, DecodeResult, PhotoResult, ScanProxy } from './tasks';
 
 export interface EngineOptions { cacheDir: string; workerFile?: string; threads?: number; memoryGb?: number; emit: (event: string, data: any, transfer?: ArrayBuffer[]) => void }
 export interface StackRequest { jobId: string; mode: Mode; frames: (Pick<Frame, 'id' | 'path' | 'name' | 'kind' | 'flag' | 'masks' | 'detections'> & Partial<Pick<Frame, 'scanKey' | 'meta'>>)[]; settings: StackSettings; referenceId?: string;
@@ -161,6 +161,34 @@ export class Engine {
     } finally { pool.clearQueue('Cancelled'); }
   }
   cancelScan(): void { this.scanGen++; this.pool.abort('scan', 'Cancelled'); }
+
+  // ---- tools beside the stacking workspaces -------------------------------------------------------------------------------------
+  private photoGen = 0;
+  /** Measures ordinary photographs (sharpness, exposure, scene fingerprint, capture data) and makes thumbnails; one `photo` event per file. */
+  async photoScan(req: { items: { id: string; path: string }[]; key: string }): Promise<{ state: 'done' | 'cancelled'; done: number; failed: number }> {
+    const gen = ++this.photoGen; this.pool.abort('photo', 'Cancelled'); const pool = this.pool.scope('photo'); const alive = () => gen === this.photoGen; let done = 0, failed = 0; const n = req.items.length;
+    const one = async (it: { id: string; path: string }) => {
+      try {
+        const st = await stat(it.path).catch(() => null); if (!st) throw new Error('File not found');
+        const key = createHash('sha1').update(`${it.path}|${st.size}|${st.mtimeMs}|p2`).digest('hex'); const thumbPath = join(this.cacheDir, 'thumbs', 'p' + key + '.jpg'), metaPath = join(this.cacheDir, 'thumbs', 'p' + key + '.json');
+        let r: PhotoResult | null = null; if (existsSync(thumbPath) && existsSync(metaPath)) { try { r = JSON.parse(await readFile(metaPath, 'utf8')); } catch { r = null; } }
+        if (!r) { r = await pool.run<PhotoResult>('photo', { path: it.path, thumbPath }, { raw: kindOf(it.path) === 'raw' }); r.meta.bytes = st.size; await writeFile(metaPath, JSON.stringify(r)); }
+        if (alive()) this.emit('photo', { key: req.key, id: it.id, patch: { meta: r.meta, m: r.m, thumb: r.thumb } });
+      } catch (e: any) { if (!alive() || /Cancelled/.test(String(e?.message))) throw e; failed++; this.emit('photo', { key: req.key, id: it.id, patch: { error: e?.message ?? String(e) } }); }
+      done++; if (alive()) this.emit('photoProgress', { key: req.key, done, total: n });
+    };
+    try {
+      const wide = Math.max(1, Math.min(this.threads - 1, 8)); let next = 0;
+      await Promise.all(Array.from({ length: Math.min(wide, n) }, async () => { while (alive() && next < n) await one(req.items[next++]); }));
+      return { state: alive() ? 'done' : 'cancelled', done, failed };
+    } catch (e: any) { if (!alive() || /Cancelled/.test(String(e?.message))) return { state: 'cancelled', done, failed }; throw e; }
+  }
+  cancelPhotoScan(): void { this.photoGen++; this.pool.abort('photo', 'Cancelled'); }
+  /** One frame of a time-lapse as RGBA bytes. */
+  async videoFrame(req: { path: string; width: number; height: number; gain: number }): Promise<{ data: ArrayBuffer }> {
+    return this.pool.scope('video').run<{ data: ArrayBuffer }>('vframe', req, { raw: kindOf(req.path) === 'raw' });
+  }
+  cancelVideo(): void { this.pool.abort('video', 'Cancelled'); }
 
   async stack(req: StackRequest): Promise<void> {
     if (this.jobRunning) throw new Error('A stacking job is already running');

@@ -233,3 +233,30 @@ button.pill { cursor: default; transition: background var(--t-hover); } button.p
 .recover { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 14px 12px 18px; border-radius: 16px; }
 .dropzone { border-radius: 18px; padding: 16px 20px; display: flex; align-items: center; justify-content: space-between; gap: 16px; transition: box-shadow var(--t-hover), transform var(--t-hover) var(--ease); }
 .home.dropping .dropzone { box-shadow: inset 0 0 0 2px var(--accent), var(--shadow-m); transform: scale(1.01); }
+
+/* ---- Tools beside the stacking workspaces: pick the best, sort a shoot, make a time-lapse ---- */
+.tool-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 14px; }
+.tool-card { display: grid; gap: 8px; padding: 18px 20px 16px; border-radius: 20px; align-content: start; justify-items: start; }
+.tool-card h3 { font-size: 17px; font-weight: 560; } .tool-card p { color: var(--ink2); font-size: 14px; line-height: 1.45; min-height: 3.6em; }
+.tools .home-inner { gap: 20px; }
+.tool-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; flex-wrap: wrap; }
+.tool-source, .tool-bar, .tool-actions { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 16px 20px; border-radius: 20px; flex-wrap: wrap; }
+.tool-count { font-size: 15px; color: var(--ink2); } .tool-count b { color: var(--ink); font-weight: 600; font-size: 17px; } .tool-count span { color: var(--ink3); }
+.ph-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; }
+.ph-card { border-radius: 16px; overflow: hidden; display: grid; grid-template-rows: auto 1fr; } .ph-card.reject .ph-thumb img { opacity: .5; filter: saturate(.6); }
+.ph-thumb { aspect-ratio: 3 / 2; background: var(--bg2); display: grid; place-items: center; overflow: hidden; } .ph-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.ph-body { padding: 10px 12px 12px; display: grid; gap: 6px; align-content: start; }
+.ph-name { font-weight: 540; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ph-reason { font-size: 12.5px; color: var(--ink2); line-height: 1.35; min-height: 2.7em; }
+.ph-choice { display: flex; gap: 5px; align-items: center; } .ph-choice .pill { cursor: pointer; border: 0; } .ph-choice .pill:not(.on):hover { background: var(--field-hover); color: var(--ink); }
+.pill.ok { background: color-mix(in oklab, var(--ok) 16%, transparent); color: var(--ok); }
+.series { display: grid; gap: 14px; }
+.series-card { display: grid; grid-template-columns: minmax(260px, 420px) minmax(0, 1fr) auto; gap: 20px; align-items: center; padding: 14px 18px 14px 14px; border-radius: 20px; }
+.series-strip { display: grid; grid-template-columns: repeat(6, 1fr); gap: 3px; border-radius: 12px; overflow: hidden; } .series-strip .ph-thumb { aspect-ratio: 1; }
+.series-body { display: grid; gap: 4px; } .series-body h3 { font-size: 17px; font-weight: 560; }
+.series-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; max-width: 380px; }
+.tl { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
+.tl-view { padding: 14px; border-radius: 20px; display: grid; gap: 12px; } .tl-side { padding: 18px; border-radius: 20px; display: grid; gap: 16px; }
+.tl-stage { width: 100%; max-height: 62vh; margin: 0 auto; background: #000; border-radius: 12px; overflow: hidden; display: grid; place-items: center; } .tl-stage canvas, .tl-stage img { width: 100%; height: 100%; object-fit: cover; display: block; }
+@media (max-width: 1080px) { .tool-cards { grid-template-columns: 1fr; } .tl { grid-template-columns: 1fr; } .series-card { grid-template-columns: 1fr; } .series-actions { justify-content: flex-start; max-width: none; } }
+.tl-field { display: grid; gap: 7px; } .tl-field > span { font-size: 13px; font-weight: 520; }

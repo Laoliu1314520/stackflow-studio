@@ -31,6 +31,9 @@ jobs:
       - name: Make sure the Electron runtime is downloaded
         run: node node_modules/electron/install.js
       - run: node tests/e2e/run.mjs
+      - name: Tools (pick the best, sort a shoot, time-lapse video encoded and played back)
+        if: always()
+        run: node tests/e2e/tools.mjs
       - name: Crash recovery
         if: always()
         run: |

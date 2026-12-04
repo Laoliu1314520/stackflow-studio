@@ -5,10 +5,12 @@ import { dirname } from 'node:path';
 import type { FrameMeta, FrameQuality } from '../shared/types';
 import { autoStretch, mtf, stretchToMtf } from '../shared/adjust';
 import { decodeImage, decodePreview } from './decode';
-import { binImg, binPlane, encodeLut, luminance, maxPoolPlane, noiseEstimate, robustStats, sharedF32, type Img } from './image';
+import { binImg, binPlane, encodeLut, luminance, maxPoolPlane, noiseEstimate, robustStats, sharedF32, srgb8Lut, type Img } from './image';
 import { kernels } from './kernels';
 import { detectStars, type StarField } from './stars';
 import { detectStreaks, trailCandidates, type Candidate, type Streak } from './streaks';
+import { photoMetrics, videoFrame } from './photo';
+import type { PhotoMetrics } from '../shared/tools';
 
 export interface TaskResult<T = any> { value: T; transfer?: ArrayBuffer[] }
 
@@ -108,4 +110,24 @@ async function candidates(a: { cur: Float32Array; prev: Float32Array | null; nex
   return { value: trailCandidates(a.cur, a.prev, a.next, a.w, a.h, { sigma: a.sigma, minLength: a.minLength }) };
 }
 
-export const tasks: Record<string, (a: any) => Promise<TaskResult>> = { analyze, decode, scanProxy, detectTrails, candidates };
+export interface PhotoResult { meta: FrameMeta; m: PhotoMetrics; thumb: string }
+/** The picture as it is shown: files that hold raw sensor values (no camera preview inside, or FITS) get the automatic stretch first. */
+function shown(img: Img, linearSource: boolean): Img { if (!linearSource) return img; const lut = srgb8Lut(); return { w: img.w, h: img.h, c: 3, data: Float32Array.from(toDisplay8(img, true), (v) => lut[v]) }; }
+/** Measurements and a thumbnail of one ordinary photograph (tools: pick the best, sort a shoot, time-lapse). */
+async function photo(a: { path: string; thumbPath: string }): Promise<TaskResult<PhotoResult>> {
+  const { img, meta, linearSource } = await decodePreview(a.path, 2048);
+  // Sharpness is judged at half the photograph's own size or smaller, never pixel for pixel: at full size no lens draws a one-pixel edge.
+  const big = Math.max(img.w, img.h); const view = big >= 1024 && big > Math.max(meta.width, meta.height) / 1.9 ? binImg(img, 2) : img; const m = photoMetrics(shown(view, linearSource));
+  const f = Math.max(1, Math.ceil(Math.max(img.w, img.h) / 360)); const small = binImg(img, f); await mkdir(dirname(a.thumbPath), { recursive: true });
+  await sharp(toDisplay8(small, linearSource), { raw: { width: small.w, height: small.h, channels: 3 } }).jpeg({ quality: 82 }).toFile(a.thumbPath);
+  return { value: { meta, m, thumb: a.thumbPath } };
+}
+/** One video frame: the photograph filling width×height, brightness corrected, as 8-bit RGBA. */
+async function vframe(a: { path: string; width: number; height: number; gain: number }): Promise<TaskResult<{ data: ArrayBuffer }>> {
+  const { img, linearSource } = await decodePreview(a.path, Math.max(a.width, a.height) * 2);
+  const src = shown(img, linearSource);
+  const lut = new Uint8Array(4097); const enc = encodeLut(); for (let i = 0; i <= 4096; i++) lut[i] = enc[i];
+  const out = videoFrame(src, a.width, a.height, a.gain, lut); return { value: { data: out.buffer as ArrayBuffer }, transfer: [out.buffer as ArrayBuffer] };
+}
+
+export const tasks: Record<string, (a: any) => Promise<TaskResult>> = { analyze, decode, scanProxy, detectTrails, candidates, photo, vframe };

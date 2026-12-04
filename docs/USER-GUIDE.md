@@ -53,7 +53,16 @@ Each frame is measured when it is imported. The score (0–100) combines sharpne
 
 ### Airplane and satellite trails
 
-As soon as the files of a Star Trails or Deep Sky project have been read, every frame is compared with the frames before and after it. A straight streak that appears in one frame only is an airplane (blinking or double lights) or a satellite. This takes a few seconds for a hundred frames, because it works on reduced-size pictures (for camera RAW files, the JPEG the camera stored inside them).
+As soon as the files of a Star Trails or Deep Sky project have been read, every frame is compared with the frame before and the frame after it. This runs on all processor threads and works on reduced-size pictures (for camera RAW files, the JPEG the camera stored inside them).
+
+What counts as a trail:
+
+- a straight line that is in this frame and in neither neighbour, with edges as sharp as a star's (an aircraft or a satellite is a point of light that moved);
+- either long and unbroken, or a row of dashes (a blinking light), or short but **carrying on in the next frame along the same line**. That last rule is what finds faint aircraft: each piece alone would not be trusted, the flight path as a whole is.
+
+What does not count: wisps and edges of drifting cloud (soft, wide), a roofline or ridge against a sky that changed brightness, leaves moving in the wind, and anything that sits on a patch of sky that itself changed between frames.
+
+How good it is, measured on real photographs with every streak marked by hand (details in the test report): about two thirds of all marked streaks are found, including many that are hard to see; every one of those frames was flagged, because each had several. Streaks shorter than about 1% of the frame width, and very faint ones, are usually missed. On a cloudy real sequence, all seven frames in which an aircraft could be seen were flagged, and so were five of the other twenty-five (three show a thin bright line near the horizon that may be real; two are false alarms). So: expect nearly every frame with a visible aircraft to be caught, expect a stray false alarm in cloud, and look through the *Artifacts* tab before a stack that matters.
 
 - The Stack tab says how many frames have a trail. The library shows the reason on each of them, and the *Artifacts* tab lists every trail, before anything is stacked.
 - **Star Trails** lets you choose what happens to those exposures:
@@ -180,6 +189,51 @@ The histogram shows the picture as displayed. **Crop** (C) trims the picture; **
 - **TIFF** (8/16-bit, 32-bit float), **PNG** (8/16-bit), **JPEG**, **WebP**.
 
 A file that cannot be read is marked in the library with the reason and is skipped; it does not stop the stack.
+
+## More than stacking
+
+The start page has three tools below the workspaces. They work on ordinary photographs as well as on sequences, and none of them changes a photograph.
+
+### Pick the best
+
+Choose a folder from a shoot. Each photograph is measured (raw files by the preview the camera stored inside them) and gets a verdict with the reason:
+
+- **Keep**: sharp; or the sharpest of several similar shots.
+- **Maybe**: slightly soft, nearly as sharp as the best of its group, a large burnt-out area, or too noisy for its sharpness to be judged.
+- **Reject**: nothing in the picture is sharp, most of it is pure white or black, or it is clearly softer than another shot of the same scene.
+
+Shots count as "the same scene" when they look alike and were taken within half a minute of each other. The *How strict* slider moves the limits. Click Keep, Maybe or Reject on any card to overrule the suggestion.
+
+What is judged: sharpness of the sharpest part of the picture, burnt-out and black areas, and which of several similar shots is sharpest. What is **not** judged: faces, closed eyes, expression, composition, or whether the sharp part is the part you wanted. Treat the result as a first pass that removes the obvious failures.
+
+Then, if you want:
+
+- **Copy the keepers to a folder** copies them into a folder named *StackFlow picks* beside the originals.
+- **Move the rejects to a subfolder** asks first, then moves them into *Rejected by StackFlow*. Nothing is deleted; move them back to undo.
+- **Write colour labels for Lightroom** writes a small `.xmp` file beside each raw file with a green (keep), yellow (maybe) or red (reject) label. Lightroom Classic and Bridge read such files; in Lightroom, select the photos and choose *Metadata > Read Metadata from Files* if they were imported before. An existing `.xmp` file is never overwritten, and JPEGs get no label. This has been checked for the file's contents, not inside Lightroom itself.
+
+### Sort a shoot
+
+Choose the folder you copied from the card. From the capture times and settings alone, the files are divided into:
+
+- **Night-sky sequence**: six or more exposures of 4 s or longer with the same settings at a steady rhythm. Open it in Star Trails or Deep Sky, or make a time-lapse of it.
+- **Time-lapse sequence**: eight or more shorter exposures with the same settings at a steady rhythm.
+- **Rapid series**: three or more within about a second of each other. The capture data cannot tell a burst from a focus bracket, so both Macro Focus and Pick the best are offered.
+- **Exposure bracket**: three to nine in quick succession where only the shutter time changes. StackFlow does not merge these; copy them to their own folder for your HDR program.
+- **Single photographs**: everything else.
+
+*Copy to its own folder* copies a series into a new folder beside the originals. Panoramas are not recognised. Files without a capture time are listed as single photographs.
+
+### Make a time-lapse
+
+Choose the frames of a sequence (or press *Make a time-lapse* on a series in Sort a shoot). They are played in the order they were taken.
+
+- **Video size**: Full HD, 4K, square or vertical. The picture fills the frame; what does not fit is cropped evenly from the edges.
+- **Frames per second**: 24, 25, 30 or 60.
+- **Take out the flicker**: brings each frame to the brightness of the frames around it. A slow change such as a sunset stays.
+- **Star trails in the video**: *Growing* keeps the brightest of all frames so far, so the trails grow as the video plays; *Comet* lets older light fade, so each star draws a short tail.
+
+The video is an MP4 file (H.264) when the computer can encode that, otherwise a WebM file (VP9); the result line says which. Frames are taken from the previews inside raw files, and the adjustments of a stacking project are not applied. There is no sound track.
 
 ## What this version does not do
 

@@ -5,6 +5,7 @@ import type { Mode } from '../shared/types';
 import { mediaUrl, sf } from './api';
 import { GlassCard, LiquidGlassButton, SPRING } from './glass';
 import { MODES, useApp } from './store';
+import { ToolCards } from './Tools';
 import trailsArt from './assets/trails.jpg';
 import deepArt from './assets/deepsky.jpg';
 import macroArt from './assets/macro.jpg';
@@ -47,6 +48,7 @@ export function Home() {
           <div><div style={{ fontWeight: 550 }}>Smart import</div><div className="hint">Drop a folder here, or choose one. Light, dark, flat and bias frames are sorted, the type of photography is recognised, and every frame gets a quality score with reasons. Then press Auto Stack.</div></div>
           <LiquidGlassButton onClick={() => s.smartImport()}>Choose a folder</LiquidGlassButton>
         </GlassCard>
+        <ToolCards />
         <section>
           <div className="recent-head"><h2>Recent projects</h2>{s.project && <LiquidGlassButton size="sm" onClick={() => s.set({ view: 'editor' })}>Return to {s.project.name}</LiquidGlassButton>}</div>
           {recent.length === 0 ? <GlassCard flat className="empty-note" style={{ marginTop: 14 }}>Projects you save appear here with a preview of the stacked image.</GlassCard> : (

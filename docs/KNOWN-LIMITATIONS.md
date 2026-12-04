@@ -1,6 +1,17 @@
-# StackFlow Studio 1.1.1 — Known limitations
+# StackFlow Studio 1.2.0 — Known limitations
 
-This document says plainly what version 1.1.1 does not do, what has not been verified, and how each item of the Phase 2 plan ended up. Nothing listed here as missing is shown as a working control in the application.
+This document says plainly what version 1.2.0 does not do, what has not been verified, and how each item of the Phase 2 plan ended up. Nothing listed here as missing is shown as a working control in the application.
+
+## Trail detection: what it finds and what it misses
+
+Measured on real photographs with hand-marked streaks (see the test report): 66% of all marked streaks, every frame that had one. It misses streaks shorter than about 1% of the frame width, very faint satellites, and parts of a trail that cross cloud. On a cloudy sequence it flagged 5 of 25 frames without an aircraft. It has not been run on the owner's own sequence, on fisheye pictures, or on exposures of several minutes (there the stars draw long dashes themselves, and the check falls back to accepting only long, bright trails). The frames used for these measurements are other people's photographs and are not included with the program.
+
+## The new tools: what they do not do
+
+- **Pick the best** judges sharpness (of the sharpest part of the picture), burnt-out and black areas, and which of several similar shots is sharpest. It does not recognise faces, closed eyes, expression or composition, and it cannot know whether the sharp part is the part you wanted. Sharpness is measured on a picture at most 2048 pixels wide, so a blur of a pixel or two in a 45-megapixel file is not seen. Very noisy pictures are marked "too noisy to judge" rather than judged. The limits were set on test pictures blurred by known amounts and checked on a handful of real photographs; they have not been tuned on a large set of real shoots.
+- **Colour labels** are written as standard `.xmp` sidecar files for raw files. Their contents are tested; reading them in Lightroom or Bridge has not been tried here.
+- **Sort a shoot** uses capture time and settings only. It cannot tell a burst from a focus bracket, does not recognise panoramas, and treats files without a capture time as single photographs.
+- **Make a time-lapse** uses the previews inside raw files (for most cameras a full-size JPEG) and does not apply a project's adjustments. H.264 encoding depends on the computer; where it is missing the video is WebM (VP9). Both were encoded and played back in the automated tests on Linux and on the Windows test machine; neither was tried on the owner's laptop. There is no sound, no title, no zoom or pan.
 
 ## The four that matter most
 

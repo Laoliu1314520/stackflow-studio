@@ -20,7 +20,7 @@ export const MODES: Record<Mode, { title: string; blurb: string; unit: string }>
 
 export interface State {
   ready: boolean; settings: Settings; sys: SysInfo | null; stats: SysStats | null; displayGpu: string; version: string;
-  view: 'home' | 'editor'; project: Project | null; projectPath: string | null; dirty: boolean;
+  view: 'home' | 'editor' | 'tools'; project: Project | null; projectPath: string | null; dirty: boolean;
   selectedId: string | null; showResult: boolean; compare: boolean; tool: Tool; brush: number; cloneOffset: { dx: number; dy: number };
   job: JobProgress | null; preview: { width: number; height: number; data: Uint8ClampedArray } | null; resultVersion: number;
   panels: { left: boolean; right: boolean; film: boolean }; modal: null | 'settings' | 'export' | 'shortcuts' | 'report' | 'preset'; rightTab: 'stack' | 'adjust' | 'artifacts'; filter: 'all' | 'accepted' | 'rejected'; importKind: FrameKind;

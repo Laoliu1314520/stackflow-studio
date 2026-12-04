@@ -1,7 +1,8 @@
 // Electron main process: window, native dialogs, settings, and the engine utility process.
 import { app, BrowserWindow, dialog, ipcMain, MessageChannelMain, nativeTheme, net, Notification, protocol, shell, utilityProcess, type UtilityProcess } from 'electron';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, renameSync } from 'node:fs';
-import { basename, extname, join, resolve, sep } from 'node:path';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, writeSync, renameSync } from 'node:fs';
+import { basename, dirname, extname, join, resolve, sep } from 'node:path';
+import { applyPicks, type ApplyRequest } from './picks';
 import { pathToFileURL } from 'node:url';
 import { IMAGE_EXT, type Settings } from '../shared/types';
 
@@ -124,3 +125,11 @@ ipcMain.handle('app:guide', async () => {
 });
 ipcMain.handle('app:versions', () => ({ app: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node, os: `${process.platform} ${process.getSystemVersion?.() ?? ''}`.trim(), arch: process.arch }));
 ipcMain.handle('file:writeText', (_e, path: string, text: string) => { writeFileSync(path, text, 'utf8'); return true; });
+// Tools: copying picks, moving rejects into a subfolder, colour-label sidecars. Photographs are never deleted or overwritten.
+ipcMain.handle('tools:apply', (_e, req: ApplyRequest) => applyPicks(req));
+// A video is written piece by piece as it is encoded (the pieces arrive with their position in the file), under a temporary name beside
+// its final one. Only a finished video takes the final name, so cancelling never destroys a file that was there before.
+const videos = new Map<number, { fd: number; path: string }>(); let videoSeq = 1;
+ipcMain.handle('video:open', (_e, path: string) => { mkdirSync(dirname(path), { recursive: true }); const fd = openSync(path + '.part', 'w'); const id = videoSeq++; videos.set(id, { fd, path }); return id; });
+ipcMain.handle('video:write', (_e, id: number, position: number, data: Uint8Array) => { const v = videos.get(id); if (!v) throw new Error('The video file is not open'); writeSync(v.fd, data, 0, data.byteLength, position); return true; });
+ipcMain.handle('video:close', (_e, id: number, keep: boolean) => { const v = videos.get(id); if (!v) return 0; videos.delete(id); closeSync(v.fd); if (!keep) { rmSync(v.path + '.part', { force: true }); return 0; } renameSync(v.path + '.part', v.path); return statSync(v.path).size; });

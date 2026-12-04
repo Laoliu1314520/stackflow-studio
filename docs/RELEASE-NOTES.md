@@ -1,8 +1,51 @@
-# StackFlow Studio 1.1.1 — Release notes
+# StackFlow Studio 1.2.0 — Release notes
 
-Version 1.1.1, built 3 December 2026. It fixes the problems found in the first run of 1.1.0 on a real Windows laptop with Nikon Z8 files: memory filling up, Cancel not responding, and airplane detection not doing anything visible. Projects from 1.1.0 and 0.1.0 open in 1.1.1.
+Version 1.2.0, built 4 December 2026. Two things: the airplane and satellite check was rebuilt and measured on real photographs for the first time, and there are three new tools beside the stacking workspaces. Projects from 1.1 and 0.1.0 open in 1.2.0.
 
-## Fixed in 1.1.1
+## Trail detection, rebuilt
+
+The 1.1.1 check found about 10 of roughly 50 airplane frames in the owner's 110-frame sequence. To find out why, it was run on a public sequence of 19 real night frames (Sony a7S II) in which 240 airplane and satellite streaks had been marked by hand. **It found none of the 240.** It widened each neighbouring frame before comparing, which in a sky full of stars hides everything but the brightest trails, and it only accepted long ones.
+
+The new check:
+
+- compares each frame with its neighbours pixel for pixel, in units of the local noise;
+- looks for lines with a filter that asks "is most of this line lit?" in 36 directions;
+- accepts a line when it is long and solid, **or when it carries on in the next frame along the same line**, which is how faint and short pieces of a flight path are found;
+- finds rows of dashes from blinking lights separately;
+- throws out what is not a moving point of light: soft wisps of cloud (edges not sharp enough), cloud edges, rooflines against a sky that changed brightness, moving leaves;
+- treats the first and last frame, which have one neighbour only, properly;
+- runs the comparisons on all worker threads.
+
+Measured on real photographs (none of them the owner's):
+
+| Sequence | Result |
+|---|---|
+| 19 frames, 240 hand-marked streaks, dense stars | 159 of 240 streaks found (66%); all 19 frames flagged; 26 of 186 detections are not on a marked streak (several of those are real streaks that were not marked) |
+| 32 frames with fast low cloud | the 7 frames in which an aircraft can be seen are all flagged; 5 of the other 25 are flagged too (3 show a thin bright line near the horizon that may be real, 2 are false alarms) |
+| 84 small, heavily compressed frames with a palm tree moving in the wind | no frame flagged |
+
+Per length, on the 240: streaks shorter than 40 pixels of the full picture 1 of 21, 40 to 100 pixels 11 of 13, 100 to 250 pixels 88 of 113, 250 to 600 pixels 52 of 82, longer 7 of 11. The long ones that are missed are faint satellites. The numbers for 1.1.1 on the same frames: 0 of 240.
+
+What this means in practice is in the user guide under *Airplane and satellite trails*. It has not been run on the owner's Nikon Z8 sequence.
+
+*Shortest trail to remove* now applies to trails accepted on their own; a piece that continues a trail from the neighbouring frame is accepted from 11 preview pixels up.
+
+## New: three tools beside the workspaces
+
+On the start page under *More than stacking*:
+
+- **Pick the best** measures every photograph of a shoot for sharpness and exposure, groups shots of the same scene, and marks each Keep, Maybe or Reject with the reason. Keepers can be copied to a folder, rejects moved to a subfolder (after asking; nothing is deleted), and colour labels written as `.xmp` files for Lightroom.
+- **Sort a shoot** finds the night-sky sequences, time-lapses, bursts or focus brackets and exposure brackets in a folder from the capture data, and opens each in the right place.
+- **Make a time-lapse** turns a sequence into an MP4 (or WebM) video in Full HD, 4K, square or vertical, with flicker correction and optional growing or comet star trails.
+
+What they do not do is stated in the user guide and in the known limitations; the short version: Pick the best judges sharpness and exposure, not faces or composition.
+
+## Fixed in 1.2.0
+
+- A bright trail no longer leaves a pale "ghost" detection in the frame before and after it.
+- A sky that brightens for one exposure (headlights, lightning) no longer produces a trail along the horizon or a roofline.
+
+## Earlier: fixed in 1.1.1
 
 ### Memory filling up with camera RAW files
 - **Every RAW frame leaked its decoder's memory** (about 430 MB per 26-megapixel frame, more for larger sensors). A new decoder was created for each frame on the assumption that dropping it would free its memory; it does not. There is now one decoder per worker thread, reused for every frame. Measured over a sequence of RAW frames, memory stays flat.

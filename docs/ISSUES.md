@@ -59,3 +59,9 @@ SF-101, SF-105, SF-111 and SF-112 were found by the end-to-end and compatibility
 | SF-205 | P3 | Installer and executable are unsigned. | Needs a code-signing certificate. |
 | SF-206 | P3 | The Windows finish notification is untested and may be suppressed by the system; the taskbar flash does not depend on it. | Needs a Windows machine. |
 | SF-207 | P1 | Three or more trails meeting at one point in a single exposure, and strongly curved (fisheye) trails, are handled approximately (see Known limitations). | Accepted for 1.1; manual masks cover the cases. |
+| SF-126 | P0 | 1.1.1 trail detection found 0 of 240 hand-marked streaks on a real sequence (the owner saw 10 of about 50 frames caught). | Fixed in 1.2.0: detection rebuilt; 159 of 240 on the same frames. |
+| SF-127 | P1 | A bright trail left a pale ghost detection in the neighbouring frames. | Fixed in 1.2.0 (a candidate must lie on sky that is plain in the neighbours too). |
+| SF-128 | P1 | A sky that brightened for one exposure produced a trail along the horizon. | Fixed in 1.2.0 (a line must stand above both of its sides). |
+| SF-208 | P1 | Trail detection misses about a third of hand-marked streaks (short or faint ones) and raises occasional false alarms in cloud. | Open; numbers in the test report. |
+| SF-209 | P2 | Pick the best has no face or eye detection and its limits are not tuned on real shoots. | Open; stated in the interface. |
+| SF-210 | P2 | Colour-label sidecars are untested inside Lightroom. | Needs Lightroom. |

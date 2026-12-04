@@ -7,6 +7,7 @@ import { Editor, TopBar } from './Editor';
 import { GlassCard, GlassContextMenu, GlassTooltipLayer, LiquidGlassButton, SPRING } from './glass';
 import { Home } from './Home';
 import { useApp, type Tool } from './store';
+import { ToolsView } from './Tools';
 import { viewerRef } from './Viewer';
 
 function useMedia(q: string): boolean { const [m, setM] = useState(() => matchMedia(q).matches); useEffect(() => { const mq = matchMedia(q); const f = () => setM(mq.matches); mq.addEventListener('change', f); return () => mq.removeEventListener('change', f); }, [q]); return m; }
@@ -57,7 +58,7 @@ export function App() {
     <MotionConfig reducedMotion={reduce ? 'always' : 'never'}>
       <GlassContextMenu>
         <div className={`app ${navigator.userAgent.includes('Windows') ? 'win32' : ''}`} onDragOver={(e) => e.preventDefault()} onDrop={(e) => e.preventDefault()}>
-          <LayoutGroup><AnimatePresence mode="popLayout" initial={false}>{editor ? <Editor key="editor" /> : <Home key="home" />}</AnimatePresence></LayoutGroup>
+          <LayoutGroup><AnimatePresence mode="popLayout" initial={false}>{editor ? <Editor key="editor" /> : s.view === 'tools' ? <ToolsView key="tools" /> : <Home key="home" />}</AnimatePresence></LayoutGroup>
           <TopBar />
           <SettingsDialog /><ExportDialog /><ShortcutsDialog /><ReportDialog /><PresetDialog />
           <AnimatePresence>{s.busy && <motion.div className="busy-dock" key="busy" initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={SPRING.hover}><GlassCard raised className="busy"><span className="spin" />{s.busy}</GlassCard></motion.div>}</AnimatePresence>
