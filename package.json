@@ -1,6 +1,6 @@
 {
   "name": "stackflow-studio",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Star trail, deep-sky and macro focus stacking with a Liquid Glass interface.",
   "main": "dist/main/main.js",
   "scripts": {

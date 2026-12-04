@@ -21,7 +21,7 @@ export const MODES: Record<Mode, { title: string; blurb: string; unit: string }>
 export interface State {
   ready: boolean; settings: Settings; sys: SysInfo | null; stats: SysStats | null; displayGpu: string; version: string;
   view: 'home' | 'editor' | 'tools'; project: Project | null; projectPath: string | null; dirty: boolean;
-  selectedId: string | null; showResult: boolean; compare: boolean; tool: Tool; brush: number; cloneOffset: { dx: number; dy: number };
+  selectedId: string | null; /** frames picked in the library with Shift-click, Ctrl-click or Ctrl+A */ picked: string[]; showResult: boolean; compare: boolean; tool: Tool; brush: number; cloneOffset: { dx: number; dy: number };
   job: JobProgress | null; preview: { width: number; height: number; data: Uint8ClampedArray } | null; resultVersion: number;
   panels: { left: boolean; right: boolean; film: boolean }; modal: null | 'settings' | 'export' | 'shortcuts' | 'report' | 'preset'; rightTab: 'stack' | 'adjust' | 'artifacts'; filter: 'all' | 'accepted' | 'rejected'; importKind: FrameKind;
   inspector: boolean; toasts: Toast[]; undoStack: Snapshot[]; redoStack: Snapshot[]; busy: string | null; zoomLabel: string;
@@ -37,7 +37,7 @@ export interface State {
   saveReport(): Promise<void>; recover(id: string): Promise<void>; discardAutosave(id: string): Promise<void>;
   init(): Promise<void>; setSettings(p: Partial<Settings>): Promise<void>; toast(kind: Toast['kind'], text: string, action?: Toast['action']): void; dismiss(id: number): void;
   newProject(mode: Mode): void; goHome(): void; importDialog(kind?: FrameKind, folder?: boolean): Promise<void>; addFiles(paths: string[], kind?: FrameKind): Promise<void>; removeFrames(ids: string[]): void;
-  select(id: string | null): void; step(delta: number): void; setFlag(ids: string[], flag: Frame['flag']): void; toggleDetection(frameId: string, detId: string): void; addMask(frameId: string, s: MaskStroke): void; clearMasks(frameId: string): void;
+  select(id: string | null): void; pick(id: string, how: 'range' | 'toggle'): void; pickAll(): void; pickClean(): void; copyPicked(): Promise<void>; step(delta: number): void; setFlag(ids: string[], flag: Frame['flag']): void; toggleDetection(frameId: string, detId: string): void; addMask(frameId: string, s: MaskStroke): void; clearMasks(frameId: string): void;
   setAdjust(p: Partial<Adjustments>, commit?: boolean): void; autoAdjust(): void; resetAdjust(): void; setCrop(r: Rect | null): void; addRetouch(s: RetouchStroke): Promise<void>; clearRetouch(): Promise<void>;
   applyPreset(p: Preset): void; savePreset(name: string): Promise<void>; deletePreset(id: string): Promise<void>; saveDiagnostics(): Promise<void>;
   setStack(mut: (s: StackSettings) => void, commit?: boolean): void; setExperience(e: Project['experience']): void; rename(name: string): void; autoSelect(silent?: boolean, derived?: boolean): number;
@@ -73,6 +73,7 @@ export function scanPlan(p: Project | null): { frames: Frame[]; key: string } | 
   if (!p || trailPolicy(p) === 'off') return null; const frames = p.frames.filter((f) => f.kind === 'light' && f.status === 'ready'); if (frames.length < 2) return null;
   return { frames, key: hash(`${p.settings.trails.streakSigma}|${p.settings.trails.streakMinLength}|${frames.map((f) => f.id).join(',')}`) };
 }
+export const shownLights = (p: Project, filter: string): Frame[] => p.frames.filter((f) => f.kind === 'light' && (filter === 'all' || f.flag === filter));
 export const needsScan = (p: Project | null): boolean => { const plan = scanPlan(p); return !!plan && !p!.frames.some((f) => f.status === 'pending') && plan.frames.some((f) => f.scanKey !== plan.key); };
 export function scores(p: Project | null): Map<string, number> { const out = new Map<string, number>(); for (const [id, a] of assess(p)) out.set(id, a.score); return out; }
 const median = (v: number[]) => { const s = [...v].sort((a, b) => a - b); return s.length ? s[s.length >> 1] : 0; };
@@ -93,7 +94,7 @@ export const useApp = create<State>((set, get) => {
 
   return {
     ready: false, settings: { theme: 'system', reducedMotion: 'system', reducedTransparency: false, experience: 'beginner', threads: 0, memoryGb: 0, exportFormat: 'tiff16', recent: [] }, sys: null, stats: null, displayGpu: '', version: '',
-    view: 'home', project: null, projectPath: null, dirty: false, selectedId: null, showResult: false, compare: false, tool: 'pan', brush: 40, cloneOffset: { dx: 80, dy: 0 },
+    view: 'home', project: null, projectPath: null, dirty: false, selectedId: null, picked: [], showResult: false, compare: false, tool: 'pan', brush: 40, cloneOffset: { dx: 80, dy: 0 },
     job: null, preview: null, resultVersion: 0, panels: { left: true, right: true, film: true }, modal: null, rightTab: 'stack', filter: 'all', importKind: 'light', inspector: false, toasts: [], undoStack: [], redoStack: [], busy: null, zoomLabel: 'Fit', alt: null, compareAlt: false, smart: null, autosaves: [], scan: null, cancelling: false,
     set: (p) => set(p),
 
@@ -159,8 +160,23 @@ export const useApp = create<State>((set, get) => {
       await engine.addFrames(fresh.map((f) => ({ id: f.id, path: f.path })));
       get().toast('info', `${fresh.length} ${k} frame${fresh.length === 1 ? '' : 's'} added.` + (paths.length > fresh.length ? ` ${paths.length - fresh.length} already in the project.` : ''));
     },
-    removeFrames(ids) { const s = new Set(ids); touch((n) => { n.frames = n.frames.filter((f) => !s.has(f.id)); }); void engine.removeFrames(ids); if (get().selectedId && s.has(get().selectedId!)) set({ selectedId: get().project?.frames.find((f) => f.kind === 'light')?.id ?? null }); },
-    select(id) { set({ selectedId: id }); },
+    removeFrames(ids) { const s = new Set(ids); touch((n) => { n.frames = n.frames.filter((f) => !s.has(f.id)); }); set({ picked: get().picked.filter((x) => !s.has(x)) }); void engine.removeFrames(ids); if (get().selectedId && s.has(get().selectedId!)) set({ selectedId: get().project?.frames.find((f) => f.kind === 'light')?.id ?? null }); },
+    select(id) { set({ selectedId: id, picked: [] }); },
+    // The frames the library is showing right now (the filter applies), in order.
+    pick(id, how) {
+      const p = get().project; if (!p) return; const list = shownLights(p, get().filter).map((f) => f.id); const cur = get().picked.length ? get().picked : get().selectedId ? [get().selectedId!] : [];
+      if (how === 'toggle') { const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]; set({ picked: next, selectedId: next.includes(id) ? id : next[next.length - 1] ?? get().selectedId }); return; }
+      const a = list.indexOf(get().selectedId ?? id), b = list.indexOf(id); if (b < 0) return; const from = a < 0 ? b : Math.min(a, b), to = a < 0 ? b : Math.max(a, b); set({ picked: list.slice(from, to + 1) }); // the anchor (selectedId) stays, so a second Shift-click re-does the range
+    },
+    pickAll() { const p = get().project; if (!p) return; const ids = shownLights(p, get().filter).map((f) => f.id); set({ picked: ids, selectedId: get().selectedId && ids.includes(get().selectedId!) ? get().selectedId : ids[0] ?? null }); },
+    pickClean() { const p = get().project; if (!p) return; if (get().scan || needsScan(p) || p.frames.some((f) => f.status === 'pending')) { get().toast('info', 'The frames are still being checked for trails. Try again in a moment.'); return; } const ids = p.frames.filter((f) => f.kind === 'light' && f.status === 'ready' && !(f.detections ?? []).some((d) => d.enabled)).map((f) => f.id); set({ filter: 'all', picked: ids, selectedId: ids[0] ?? get().selectedId }); if (!ids.length) get().toast('info', 'Every frame has a trail.'); },
+    async copyPicked() {
+      const p = get().project; if (!p) return; const ids = new Set(get().picked); const files = p.frames.filter((f) => ids.has(f.id)).map((f) => f.path); if (!files.length) return;
+      const first = files[0]; const cut = Math.max(first.lastIndexOf('/'), first.lastIndexOf('\\')); const dest = first.slice(0, cut) + (first.includes('\\') ? '\\' : '/') + 'StackFlow selection';
+      try { const r = await sf.toolsApply({ action: 'copy', files, dest }); const n = (c: number) => `${c} photograph${c === 1 ? '' : 's'}`;
+        get().toast(r.failed ? 'warn' : 'success', `${n(r.done)} copied to “StackFlow selection”, beside the originals.${r.skipped ? ` ${r.skipped} already there, left as they were.` : ''}${r.failed ? ` ${r.failed} could not be copied: ${r.firstError}` : ''}`, r.dest ? { label: 'Show the folder', run: () => void sf.showInFolder(r.dest!) } : undefined); }
+      catch (e: any) { get().toast('error', `The photographs could not be copied: ${e?.message ?? e}`); }
+    },
     step(delta) { const p = get().project; if (!p) return; const list = p.frames.filter((f) => f.kind === 'light' && (get().filter === 'all' || f.flag === get().filter)); if (!list.length) return; const i = list.findIndex((f) => f.id === get().selectedId); set({ selectedId: list[Math.max(0, Math.min(list.length - 1, (i < 0 ? 0 : i) + delta))].id }); },
     commit(label) {
       // Rapid repeats of the same action (key-repeat on a slider, a burst of brush dabs) collapse into one undo step.

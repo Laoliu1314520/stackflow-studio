@@ -1,4 +1,10 @@
-# StackFlow Studio 1.2.0 — Release notes
+# StackFlow Studio 1.2.1 — Release notes
+
+## New in 1.2.1
+
+- **Select and copy frames in the library.** Shift-click selects a range, Ctrl-click adds or removes one, Ctrl+A selects everything the library is showing (so with *Accepted* chosen, every accepted frame). *Select frames without trails* selects every frame in which no trail was found. *Copy to a folder* copies the selection into a folder named “StackFlow selection” beside the originals; nothing is moved, changed or overwritten.
+
+The rest of this document describes 1.2.0.
 
 Version 1.2.0, built 4 December 2026. Two things: the airplane and satellite check was rebuilt and measured on real photographs for the first time, and there are three new tools beside the stacking workspaces. Projects from 1.1 and 0.1.0 open in 1.2.0.
 

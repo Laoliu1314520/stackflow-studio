@@ -44,6 +44,17 @@ await step('Every exposure is checked for trails before stacking: the three with
   await page.locator('.side.left .seg button').nth(0).click(); await tab('Artifacts'); if ((await count('.det')) !== 3) throw new Error((await count('.det')) + ' detections listed before stacking'); await tab('Stack');
   return `${f.join(', ')}; reasons: ${rows.map((r) => r.match(/(Airplane|Satellite) trail/)[0]).join(', ')}`;
 });
+await step('Frames without trails can be selected (button, Ctrl+A, Shift-click, Ctrl-click) and copied to a folder; the originals stay', async () => {
+  const picked = async () => Number((await text('[data-testid=picked-count]')).split(' ')[0]); const rows = page.locator('.lib-row');
+  await page.click('[data-testid=pick-clean]'); await page.waitForSelector('[data-testid=copy-picked]'); if ((await picked()) !== 11) throw new Error(`without trails: ${await picked()}`);
+  await page.locator('.lib-foot .btn', { hasText: 'Clear' }).click(); await rows.nth(0).click(); await rows.nth(3).click({ modifiers: ['Shift'] }); if ((await picked()) !== 4) throw new Error(`shift-click: ${await picked()}`);
+  await rows.nth(1).click({ modifiers: ['Control'] }); if ((await picked()) !== 3) throw new Error(`ctrl-click: ${await picked()}`);
+  await page.locator('.side.left .seg button', { hasText: 'Accepted' }).click(); await page.locator('[data-testid=library]').click({ position: { x: 5, y: 400 } }).catch(() => {}); await page.keyboard.press('Control+a'); if ((await picked()) !== 11) throw new Error(`ctrl+a on Accepted: ${await picked()}`);
+  await clearToasts(); await page.click('[data-testid=copy-picked]'); await waitToast('11 photographs copied to'); const dest = join(dirname(data.trails[0]), 'StackFlow selection'); const got = readdirSync(dest);
+  if (got.length !== 11) throw new Error(`${got.length} files copied`); for (const n of got) if (digest(join(dest, n)).split(':')[0] !== sourceDigests.get(join(dirname(data.trails[0]), n)).split(':')[0]) throw new Error(`${n} differs from its original`);
+  await clearToasts(); await page.click('[data-testid=copy-picked]'); await waitToast('0 photographs copied.*11 already there'); (await import('node:fs')).rmSync(dest, { recursive: true }); // (removed again so the folder check at the end sees the source folder as it was)
+  await clearToasts(); await page.locator('.lib-foot .btn', { hasText: 'Clear' }).click(); await page.locator('.side.left .seg button', { hasText: 'All' }).click(); await rows.nth(0).click(); return 'button 11, Shift-click 4, Ctrl-click 3, Ctrl+A 11, 11 files copied byte for byte';
+});
 await step('“Erase only the trail” brings those exposures back; “Reject the exposure” leaves them out again', async () => {
   const seg = async () => (await page.locator('.side.left .seg button').allInnerTexts()).join('|'); const choose = (label) => page.locator('[data-testid=trail-status] button', { hasText: label }).click();
   await choose('Erase only the trail'); await page.waitForFunction(() => document.querySelectorAll('.side.left .seg button')[2]?.textContent === 'Rejected 0'); if (!/The trails are erased; the exposures are kept/.test(await text('[data-testid=trail-status]'))) throw new Error(await text('[data-testid=trail-status]'));

@@ -20,6 +20,7 @@ function useShortcuts(): void {
       if (ctrl) {
         if (k === ',') { s.set({ modal: 'settings' }); return done(); } if (k === 'o') { void s.open(); return done(); }
         if (!ed) return;
+        if (k === 'a') { if (!typing && !s.modal) { s.pickAll(); done(); } return; }
         if (k === 's') { void s.save(e.shiftKey); return done(); } if (k === 'i') { void s.importDialog('light'); return done(); } if (k === 'e') { s.set({ modal: 'export' }); return done(); }
         if (k === 'enter') { void s.startStack(); return done(); } if (k === 'z' && !e.shiftKey) { if (!typing) { void s.undo(); done(); } return; } if (k === 'y' || (k === 'z' && e.shiftKey)) { if (!typing) { void s.redo(); done(); } return; }
         return;

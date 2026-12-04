@@ -61,14 +61,19 @@ function Library() {
         {list.length === 0 && <p className="hint" style={{ padding: '8px 2px' }}>{lights.length ? 'No frames match this filter.' : 'No photographs yet. Import files or drop them on the window.'}</p>}
         <div className="lib-list" style={{ height: v.total }}>
           {list.slice(v.start, v.end).map((f, i) => (
-            <div key={f.id} role="option" aria-selected={f.id === s.selectedId} tabIndex={0} className={`lib-row${f.flag === 'rejected' ? ' rejected' : ''}`} style={{ top: (v.start + i) * 56 }}
-              onClick={() => { s.select(f.id); if (!p.result) s.set({ showResult: false }); }} onDoubleClick={() => s.set({ showResult: false, compare: false })} onContextMenu={(e) => ctx(e, frameMenu(f))}>
+            <div key={f.id} role="option" aria-selected={f.id === s.selectedId || s.picked.includes(f.id)} tabIndex={0} className={`lib-row${f.flag === 'rejected' ? ' rejected' : ''}`} style={{ top: (v.start + i) * 56 }}
+              onClick={(e) => { if (e.shiftKey) { e.preventDefault(); s.pick(f.id, 'range'); return; } if (e.ctrlKey || e.metaKey) { s.pick(f.id, 'toggle'); return; } s.select(f.id); if (!p.result) s.set({ showResult: false }); }} onDoubleClick={() => s.set({ showResult: false, compare: false })} onContextMenu={(e) => ctx(e, frameMenu(f))}>
               <div className="lib-thumb"><Thumb path={f.thumb} /></div>
               <div className="lib-meta"><div className="n">{f.name}</div><div className="d" style={f.status === 'error' || as.get(f.id)?.issues.some((i) => i.severity === 'reject') ? { color: 'var(--err)' } : f.autoReason || as.get(f.id)?.issues.length ? { color: 'var(--warn)' } : undefined} title={detail(f, p.mode, as.get(f.id))}>{detail(f, p.mode, as.get(f.id))}</div></div>
               {sc.has(f.id) && <button className={`pill num${as.get(f.id)?.issues.some((i) => i.severity === 'reject') ? ' err' : as.get(f.id)?.issues.length ? ' warn' : ''}`} title="Why this score?" aria-label={`Score ${sc.get(f.id)}: show the reasons`} onClick={(e) => { e.stopPropagation(); setPop({ id: f.id, rect: e.currentTarget.getBoundingClientRect() }); }}>{sc.get(f.id)}</button>}
               <button className="flag" aria-label={f.flag === 'accepted' ? 'Reject frame' : 'Restore frame'} onClick={(e) => { e.stopPropagation(); s.setFlag([f.id], f.flag === 'accepted' ? 'rejected' : 'accepted'); }}>{f.flag === 'accepted' ? <X /> : <RotateCcw />}</button>
             </div>))}
         </div>
+      </div>
+      <div className="lib-foot" data-testid="lib-foot">
+        {s.picked.length > 0
+          ? <><span className="num" data-testid="picked-count">{s.picked.length} selected</span><LiquidGlassButton size="sm" variant="ghost" onClick={() => s.set({ picked: [] })}>Clear</LiquidGlassButton><LiquidGlassButton size="sm" variant="primary" data-testid="copy-picked" tip="Copies the selected photographs into a folder named “StackFlow selection” beside the originals. The originals stay where they are." onClick={() => s.copyPicked()}>Copy to a folder</LiquidGlassButton></>
+          : <><span className="hint">Shift-click, Ctrl-click or Ctrl+A to select</span>{p.mode !== 'macro' && <LiquidGlassButton size="sm" data-testid="pick-clean" tip="Selects every frame in which no trail was found" onClick={() => s.pickClean()}>Select frames without trails</LiquidGlassButton>}</>}
       </div>
       <AnimatePresence>{pop && popFrame && <GlassPopover anchor={pop.rect} onClose={() => setPop(null)}><ScoreDetails f={popFrame} a={as.get(popFrame.id)} /></GlassPopover>}</AnimatePresence>
     </GlassSidebar>
