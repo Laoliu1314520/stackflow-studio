@@ -8,7 +8,7 @@ import { decodeImage, decodePreview } from './decode';
 import { binImg, binPlane, encodeLut, luminance, maxPoolPlane, noiseEstimate, robustStats, sharedF32, type Img } from './image';
 import { kernels } from './kernels';
 import { detectStars, type StarField } from './stars';
-import { detectStreaks, type Streak } from './streaks';
+import { detectStreaks, trailCandidates, type Candidate, type Streak } from './streaks';
 
 export interface TaskResult<T = any> { value: T; transfer?: ArrayBuffer[] }
 
@@ -104,4 +104,8 @@ async function detectTrails(a: { cur: Float32Array; prev: Float32Array | null; n
   return { value: detectStreaks(a.cur, a.prev, a.next, a.w, a.h, { sigma: a.sigma, minLength: a.minLength }) };
 }
 
-export const tasks: Record<string, (a: any) => Promise<TaskResult>> = { analyze, decode, scanProxy, detectTrails };
+async function candidates(a: { cur: Float32Array; prev: Float32Array | null; next: Float32Array | null; w: number; h: number; sigma: number; minLength: number }): Promise<TaskResult<Candidate[]>> {
+  return { value: trailCandidates(a.cur, a.prev, a.next, a.w, a.h, { sigma: a.sigma, minLength: a.minLength }) };
+}
+
+export const tasks: Record<string, (a: any) => Promise<TaskResult>> = { analyze, decode, scanProxy, detectTrails, candidates };

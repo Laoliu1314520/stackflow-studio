@@ -15,7 +15,7 @@ import { stackMacro } from './focus';
 import { allocImg, binImg, encodeLut, luminance, noiseEstimate, robustStats, sharedF32, toHalf, type Img } from './image';
 import { CancelError, stackDeepSky, stackTrails, type FrameRef, type JobCtx, type StackOutput } from './pipelines';
 import { kindOf } from './decode';
-import type { Streak } from './streaks';
+import { confirmTrails, type Candidate } from './streaks';
 import { Pool } from './pool';
 import { applyStroke } from './retouch';
 import type { AnalyzeResult, DecodeResult, ScanProxy } from './tasks';
@@ -126,23 +126,33 @@ export class Engine {
     const SIZE = 1400, AHEAD = Math.max(2, Math.min(this.threads, 6)); const started: (Promise<ScanProxy | null> | undefined)[] = new Array(n); const got: (ScanProxy | null | undefined)[] = new Array(n); let next = 0, withTrails = 0;
     const get = async (i: number): Promise<ScanProxy | null> => { if (i < 0 || i >= n) return null; if (got[i] !== undefined) return got[i]!; const r = await started[i]!; got[i] = r; return r; };
     const alive = () => gen === this.scanGen;
+    const cands: (Candidate[] | null)[] = new Array(n).fill(null); const geo: (ScanProxy | null)[] = new Array(n).fill(null);
+    // A frame's trails are decided once its neighbours' candidates are known, so results lag one frame behind the comparison.
+    const finish = (k: number) => {
+      const g = geo[k]; const streaks = g && cands[k] ? confirmTrails(cands[k]!, k > 0 ? cands[k - 1] : null, k + 1 < n ? cands[k + 1] : null, req.minLength * Math.max(g.w, g.h)) : [];
+      const dets: Detection[] = streaks.map((s, m) => { const id = `${req.frames[k].id}:${m}`; return { id, kind: s.kind, x0: s.x0 * g!.sx + g!.ox, y0: s.y0 * g!.sy + g!.oy, x1: s.x1 * g!.sx + g!.ox, y1: s.y1 * g!.sy + g!.oy, width: s.width * Math.max(g!.sx, g!.sy), strength: s.strength, enabled: !disabled.has(id) }; });
+      if (dets.length) withTrails++;
+      this.emit('frame', { id: req.frames[k].id, patch: { detections: dets, scanKey: req.key } }); this.emit('scan', { done: k + 1, total: n, withTrails });
+      if (k > 0) { cands[k - 1] = cands[k - 1] ? [] : null; } // only what the next frame's decision needs is kept
+    };
+    // The comparisons run side by side on the worker threads; frames are decided in order as their neighbours' results come in.
+    const jobs: Promise<void>[] = []; let decided = 0; const WIDE = Math.max(1, Math.min(pool.size, 8));
+    const settle = async (upto: number) => { while (decided < upto) { const k = decided; await jobs[k]; if (k + 1 < n) await jobs[k + 1]; if (!alive()) return; finish(k); decided++; } };
     try {
       for (let i = 0; i < n; i++) {
         while (next < Math.min(n, i + 1 + AHEAD)) { const it = req.frames[next]; started[next] = pool.run<ScanProxy>('scanProxy', { path: it.path, size: SIZE }, { raw: kindOf(it.path) === 'raw' }).catch((e) => { if (!alive() || /Cancelled/.test(String(e?.message))) throw e; return null; }); next++; }
-        const cur = await get(i); if (!alive()) return { state: 'cancelled', scanned: i, withTrails };
-        let dets: Detection[] = [];
+        const cur = await get(i); if (!alive()) return { state: 'cancelled', scanned: decided, withTrails };
         if (cur) {
-          const same = (q: ScanProxy | null) => (q && q.w === cur.w && q.h === cur.h ? q.data : null); const prev = same(i > 0 ? await get(i - 1) : null), nx = same(await get(i + 1));
-          if (prev || nx) {
-            const streaks = await pool.run<Streak[]>('detectTrails', { cur: cur.data, prev, next: nx, w: cur.w, h: cur.h, sigma: req.sigma, minLength: req.minLength * Math.max(cur.w, cur.h) });
-            dets = streaks.map((s, k) => { const id = `${req.frames[i].id}:${k}`; return { id, kind: s.kind, x0: s.x0 * cur.sx + cur.ox, y0: s.y0 * cur.sy + cur.oy, x1: s.x1 * cur.sx + cur.ox, y1: s.y1 * cur.sy + cur.oy, width: s.width * Math.max(cur.sx, cur.sy), strength: s.strength, enabled: !disabled.has(id) }; });
-          }
-        }
-        if (!alive()) return { state: 'cancelled', scanned: i, withTrails };
-        if (dets.length) withTrails++;
-        this.emit('frame', { id: req.frames[i].id, patch: { detections: dets, scanKey: req.key } }); this.emit('scan', { done: i + 1, total: n, withTrails });
-        if (i > 0) { got[i - 1] = null; started[i - 1] = undefined; } // the window moves on; proxies behind it are released
+          const same = (q: ScanProxy | null) => (q && q.w === cur.w && q.h === cur.h ? q.data : null); const prev = same(i > 0 ? await get(i - 1) : null), nx = same(await get(i + 1)); geo[i] = { ...cur, data: new Float32Array(0) };
+          jobs[i] = prev || nx ? pool.run<Candidate[]>('candidates', { cur: cur.data, prev, next: nx, w: cur.w, h: cur.h, sigma: req.sigma, minLength: req.minLength * Math.max(cur.w, cur.h) }).then((c) => { cands[i] = c; }) : Promise.resolve().then(() => { cands[i] = []; });
+        } else jobs[i] = Promise.resolve();
+        jobs[i].catch(() => {});
+        if (!alive()) return { state: 'cancelled', scanned: decided, withTrails };
+        if (i >= WIDE) await settle(i - WIDE + 1);
+        if (!alive()) return { state: 'cancelled', scanned: decided, withTrails };
+        if (i > 0) { got[i - 1] = null; started[i - 1] = undefined; } // the window moves on; proxies behind it are released (a running comparison keeps its own)
       }
+      await settle(n); if (!alive()) return { state: 'cancelled', scanned: decided, withTrails };
       return { state: 'done', scanned: n, withTrails };
     } catch (e: any) {
       for (const p of started) p?.catch(() => {});
