@@ -1,6 +1,6 @@
-# StackFlow Studio 2.0.0 — Known limitations
+# StackFlow Studio 2.0.1 — Known limitations
 
-This document says plainly what version 2.0.0 does not do, what has not been verified, and how each item of the Phase 2 plan ended up. Nothing listed here as missing is shown as a working control in the application.
+This document says plainly what version 2.0.1 does not do, what has not been verified, and how each item of the Phase 2 plan ended up. Nothing listed here as missing is shown as a working control in the application.
 
 ## Trail detection: what it finds and what it misses
 

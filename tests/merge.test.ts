@@ -170,6 +170,16 @@ describe('long exposure, clean scene and the last frame of a time-lapse', () => 
     const avg = join(dir, 'avg.png'); await engine.smoothStack({ paths: walk, out: avg, clean: false }); const av = await load(avg); expect(av.d[(160 * W + 200) * 3] - bg(200, 160)).toBeGreaterThan(15); // (the plain average keeps a ghost of it)
     await engine.destroy();
   }, 120000);
+  it('the last frame is never saved smaller than asked: small frames are enlarged to 3840 pixels on the longer side and keep their shape and content; frames that are large enough are left alone', async () => {
+    const dir = tmp('wall'); mkdirSync(dir, { recursive: true }); const { engine } = makeEngine();
+    const w = 480, h = 320, px = Buffer.alloc(w * h * 3); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = (y * w + x) * 3; px[i] = x < w / 2 ? 200 : 40; px[i + 1] = y < h / 2 ? 180 : 60; px[i + 2] = 90; }
+    const f = join(dir, 'small-frame.png'); await sharp(px, { raw: { width: w, height: h, channels: 3 } }).png().toFile(f); const out = join(dir, 'wall.jpg');
+    const r = await engine.finalStill({ paths: [f], gains: [1], effect: 'none', out, minLong: 3840 }); expect(r).toMatchObject({ state: 'done', width: 3840, height: 2560, from: { width: 480, height: 320 } });
+    const md = await sharp(out).metadata(); expect([md.width, md.height]).toEqual([3840, 2560]); const big = await sharp(out).raw().toBuffer(); const at = (x: number, y: number) => [big[(y * 3840 + x) * 3], big[(y * 3840 + x) * 3 + 1]];
+    expect(Math.abs(at(960, 640)[0] - 200)).toBeLessThan(6); expect(Math.abs(at(2880, 640)[0] - 40)).toBeLessThan(6); expect(Math.abs(at(960, 1920)[1] - 60)).toBeLessThan(6); // the four quarters are where they were
+    const same = await engine.finalStill({ paths: [f], gains: [1], effect: 'none', out: join(dir, 'asis.png') }); expect(same).toMatchObject({ width: 480, height: 320 }); expect(same.from).toBeUndefined();
+    const edge = await engine.finalStill({ paths: [f], gains: [1], effect: 'none', out: join(dir, 'fits.png'), minLong: 480 }); expect(edge).toMatchObject({ width: 480, height: 320 }); expect(edge.from).toBeUndefined();
+  });
   it('the full-size last frame: growing trails give the brightest of all frames, no effect gives the last frame with its flicker correction', async () => {
     const dir = tmp('still'); mkdirSync(dir, { recursive: true }); const xs = [80, 200, 320]; const files = await Promise.all(xs.map((x, i) => save(join(dir, `t${i}.png`), frame(300 + i, x, 0, 0), W, H))); const { engine } = makeEngine();
     const out = join(dir, 'grow.png'); const g = await engine.finalStill({ paths: files, gains: [1, 1, 1], effect: 'grow', out }); expect(g).toMatchObject({ state: 'done', width: W, height: H }); const gd = await load(out); for (const x of xs) expect(gd.d[(160 * W + x) * 3]).toBe(240);

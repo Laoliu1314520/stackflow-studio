@@ -7,7 +7,7 @@ Desktop application for three kinds of photographic stacking and nine further to
 - **Macro Focus** — slice-to-slice alignment (drift, rotation, focus breathing), Laplacian-pyramid and weighted-average fusion, halo suppression.
 - **For all three** — frame quality scores with reasons, smart folder import, method comparison, processing reports, presets, non-destructive tone and colour adjustments, retouching, autosave and crash recovery.
 
-Version 2.0.0. Windows 10/11 x64 is the release target; the same code runs on Linux, where the automated tests run.
+Version 2.0.1. Windows 10/11 x64 is the release target; the same code runs on Linux, where the automated tests run.
 
 | Document | What it is |
 |---|---|

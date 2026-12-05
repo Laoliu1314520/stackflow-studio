@@ -124,7 +124,10 @@ export async function decodeRgb8(path: string, maxSize: number): Promise<{ data:
   else if (kind === 'raw') {
     const file = new Uint8Array(await readFile(path)); const lr = await libraw(); try { lr.open(file, rawSettings(true, 'fast')); } catch { return null; }
     const m = lr.metadata(false); let th: any = null; try { th = lr.thumbnailData(); } catch { th = null; }
-    if (!(th?.data?.length > 20000 && Math.max(th.width, th.height) >= Math.min(maxSize, 1000))) return null;
+    // The picture stored inside a raw file is used only if it is large enough for what is asked: for a full-size result it must be (nearly)
+    // as large as the sensor's picture. Many cameras store only a small preview; that one would give a soft, low-resolution result, so
+    // the raw data itself is developed instead (slower, full quality).
+    const sensorLong = Math.max(Number(m.width) || 0, Number(m.height) || 0); if (!(th?.data?.length > 20000 && Math.max(th.width, th.height) >= Math.min(maxSize, Math.max(1000, 0.9 * sensorLong)))) return null;
     src = sharp(Buffer.from(th.data), { limitInputPixels: false }).rotate(m.flip === 3 ? 180 : m.flip === 5 ? 270 : m.flip === 6 ? 90 : 0);
   }
   if (!src) return null;

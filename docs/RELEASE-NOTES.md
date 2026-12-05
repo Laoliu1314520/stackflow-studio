@@ -1,4 +1,17 @@
-# StackFlow Studio 2.0.0 — Release notes
+# StackFlow Studio 2.0.1 — Release notes
+
+Version 2.0.1, built 5 December 2026.
+
+## The last frame of a time-lapse: never smaller than 4K
+
+*Make a time-lapse > Also save the last frame as a picture* could give a small, soft picture. Two causes, both fixed:
+
+- **Small frames gave a small picture.** The picture was saved at the size of the frames, whatever that was. It is now at least 3840 pixels on the longer side (4K): frames that are smaller are enlarged, and the result line says so ("enlarged from your 1920 × 1280 frames to 4K"). Enlarging adds pixels, not detail: the picture fills a 4K screen cleanly, but it cannot be sharper than the frames it came from. Frames of 4K and above are saved at their own full size, as before.
+- **Raw files could be read from the small preview stored inside them.** For speed the picture tools take the finished picture a camera stores inside a raw file. Many cameras store only a small one (often 1620 × 1080), and that was accepted. It is now used only if it is (nearly) as large as the sensor's own picture; otherwise the raw data is developed at full size. This applies to every picture tool (super-resolution, HDR merge, long exposure, time slice, action sequence), not only to the last frame. It is slower for such files, and it is the right picture.
+
+Not tested with a real raw file that stores a small preview: the three raw samples at hand all store full-size ones, so for them nothing changes, and the new path was not run on a real file. The enlargement is tested (a unit test, and through the program on 960 × 540 frames, which now give 3840 × 2160).
+
+# New in 2.0.0
 
 Version 2.0.0, built 5 December 2026. Projects from 1.5, 1.4, 1.3, 1.2, 1.1 and 0.1.0 open in 2.0.0. Nothing was removed: every workspace, tool, setting and shortcut of 1.5.0 is still there and works as before.
 

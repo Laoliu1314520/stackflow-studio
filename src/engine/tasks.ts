@@ -255,8 +255,9 @@ async function pasteFrame(a: { path: string; out: Uint8Array; w: number; h: numb
   return { value: true };
 }
 /** Writes the shared 8-bit picture as a JPEG (quality 95), or as PNG or TIFF when the file name says so. */
-async function saveRgb(a: { data: Uint8Array; w: number; h: number; out: string; stop?: Int32Array }): Promise<TaskResult<number>> {
-  return { value: await writePicture(sharp(Buffer.from(a.data.buffer, a.data.byteOffset, a.data.byteLength), { raw: { width: a.w, height: a.h, channels: 3 }, limitInputPixels: false }), a.out, a.stop) };
+async function saveRgb(a: { data: Uint8Array; w: number; h: number; out: string; stop?: Int32Array; /** enlarge to this size first (a picture smaller than asked for) */ toW?: number; toH?: number }): Promise<TaskResult<number>> {
+  let im = sharp(Buffer.from(a.data.buffer, a.data.byteOffset, a.data.byteLength), { raw: { width: a.w, height: a.h, channels: 3 }, limitInputPixels: false }); if (a.toW && a.toH && (a.toW !== a.w || a.toH !== a.h)) im = im.resize(a.toW, a.toH, { kernel: 'lanczos3', fit: 'fill' }).sharpen({ sigma: 0.6, m1: 0.4, m2: 0.8 });
+  return { value: await writePicture(im, a.out, a.stop) };
 }
 /** One video frame: the photograph filling width×height, brightness corrected, as 8-bit RGBA. */
 async function vframe(a: { path: string; width: number; height: number; gain: number }): Promise<TaskResult<{ data: ArrayBuffer }>> {

@@ -1,4 +1,4 @@
-# StackFlow Studio 2.0.0 — User guide
+# StackFlow Studio 2.0.1 — User guide
 
 StackFlow Studio combines many photographs of one scene into a single, better photograph. It has three workspaces:
 
@@ -250,7 +250,7 @@ Choose the frames of a sequence (or press *Make a time-lapse* on a series in Sor
 - **Frames per second**: 24, 25, 30 or 60.
 - **Take out the flicker**: brings each frame to the brightness of the frames around it. A slow change such as a sunset stays.
 - **Star trails in the video**: *Growing* keeps the brightest of all frames so far, so the trails grow as the video plays; *Comet* lets older light fade, so each star draws a short tail.
-- **Also save the last frame as a picture** (on by default): next to the video, a JPEG named *… - last frame.jpg* is saved at the full size of your frames, not cropped to the shape of the video. With *Growing* trails it is the finished star-trail picture of the whole sequence; with *Comet* it is the last frame with its tails; without an effect it is the last frame with its flicker correction.
+- **Also save the last frame as a picture** (on by default): next to the video, a JPEG named *… - last frame.jpg* is saved at the full size of your frames, not cropped to the shape of the video, and never smaller than 4K (3840 pixels on the longer side): smaller frames are enlarged, which fills a 4K screen but adds no detail. From raw files it is developed from the raw data unless the file stores a full-size picture of its own. With *Growing* trails it is the finished star-trail picture of the whole sequence; with *Comet* it is the last frame with its tails; without an effect it is the last frame with its flicker correction.
 
 The video is an MP4 file (H.264) when the computer can encode that, otherwise a WebM file (VP9); the result line says which. Frames are taken from the previews inside raw files, and the adjustments of a stacking project are not applied. There is no sound track.
 

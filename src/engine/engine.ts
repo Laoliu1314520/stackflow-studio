@@ -345,12 +345,13 @@ export class Engine {
   }
 
   /** The last picture of a time-lapse at the full size of the frames: the last frame itself, or (growing and comet trails) everything the video has built up by its end. */
-  async finalStill(req: { paths: string[]; gains: number[]; effect: 'none' | 'grow' | 'comet'; out: string }): Promise<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; seconds?: number }> {
+  async finalStill(req: { paths: string[]; gains: number[]; effect: 'none' | 'grow' | 'comet'; out: string; /** the longer side of the saved picture is at least this: smaller frames are enlarged (they gain pixels, not detail) */ minLong?: number }): Promise<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; seconds?: number; /** the size of the frames, when the picture was enlarged */ from?: { width: number; height: number } }> {
     const t0 = Date.now(); const gen = ++this.makeGen; this.pool.abort('make', 'Cancelled'); const stop = this.newStop(); const pool = this.pool.scope('make'); const alive = () => gen === this.makeGen; const n = req.paths.length; if (!n) throw new Error('There are no frames'); const raw = (p: string) => ({ raw: kindOf(p) === 'raw' }); const none = { state: 'cancelled' as const, width: 0, height: 0, bytes: 0 };
     try {
       const list = req.effect === 'none' ? [n - 1] : req.paths.map((_p, i) => i); const { w, h } = await pool.run<{ w: number; h: number }>('psize', { path: req.paths[list[0]] }, raw(req.paths[list[0]])); this.room(w * h * 6, 'A picture this large'); const acc = new Uint8Array(new SharedArrayBuffer(w * h * 3));
       for (let j = 0; j < list.length; j++) { const k = list[j]; await pool.run('stillAcc', { path: req.paths[k], acc, w, h, gain: req.gains[k] ?? 1, decay: req.effect === 'comet' ? 0.93 : 1, first: j === 0 }, raw(req.paths[k])); if (!alive()) return none; this.emit('makeProgress', { done: j + 1, total: list.length + 1, label: `Full-size picture: frame ${j + 1} of ${list.length}` }); }
-      const bytes = await pool.run<number>('saveRgb', { stop, data: acc, w, h, out: req.out }); if (bytes < 0) return none; return { state: 'done', width: w, height: h, bytes, seconds: (Date.now() - t0) / 1000 };
+      const f = req.minLong && Math.max(w, h) < req.minLong ? req.minLong / Math.max(w, h) : 1, toW = Math.round(w * f), toH = Math.round(h * f); if (f > 1) this.room(toW * toH * 8, 'A picture this large');
+      const bytes = await pool.run<number>('saveRgb', { stop, data: acc, w, h, out: req.out, toW, toH }); if (bytes < 0) return none; return { state: 'done', width: toW, height: toH, bytes, seconds: (Date.now() - t0) / 1000, ...(f > 1 ? { from: { width: w, height: h } } : {}) };
     } catch (e: any) { if (!alive() || /Cancelled/.test(String(e?.message))) return none; throw e; }
   }
   /** One frame of a time-lapse as RGBA bytes. */
