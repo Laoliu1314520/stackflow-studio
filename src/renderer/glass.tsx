@@ -6,6 +6,7 @@ import { createContext, forwardRef, useCallback, useContext, useEffect, useId, u
 import { historyGen } from './historygen';
 import { createPortal } from 'react-dom';
 import { create } from 'zustand';
+import { useGlassMotion } from './liquid/engine';
 
 // Shared motion vocabulary (spring physics; settle times match the interaction-duration targets).
 export const SPRING = {
@@ -41,8 +42,9 @@ export function GlassTooltip({ text, kbd, children }: { text: string; kbd?: stri
 // ---- Button -------------------------------------------------------------------------------------
 type BtnProps = Omit<HTMLMotionProps<'button'>, 'children'> & { variant?: 'glass' | 'primary' | 'ghost'; size?: 'sm' | 'md' | 'lg'; icon?: boolean; active?: boolean; block?: boolean; danger?: boolean; tip?: string; kbd?: string; children?: ReactNode };
 export const LiquidGlassButton = forwardRef<HTMLButtonElement, BtnProps>(function LiquidGlassButton({ variant = 'glass', size = 'md', icon, active, block, danger, tip, kbd, className, children, ...rest }, ref) {
+  const gm = useGlassMotion();
   return (
-    <motion.button ref={ref} type="button" whileTap={rest.disabled ? undefined : { scale: 0.955 }} transition={SPRING.press} aria-label={icon ? tip : undefined} aria-pressed={active}
+    <motion.button ref={ref} type="button" whileTap={rest.disabled ? undefined : { scale: gm.press }} whileHover={rest.disabled || variant === 'ghost' ? undefined : { y: gm.lift }} transition={gm.spring} aria-label={icon ? tip : undefined} aria-pressed={active}
       className={cx('btn nodrag', variant !== 'glass' && variant, size !== 'md' && size, icon && 'icon', active && 'on', block && 'block', danger && 'danger', className)} {...tipHandlers(tip, kbd)} {...rest}>{children}</motion.button>
   );
 });
@@ -167,7 +169,7 @@ export function GlassModal({ open, title, onClose, children, footer, width }: { 
   useEffect(() => { if (!open) return; const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); }; window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k); }, [open, onClose]);
   return createPortal(
     <AnimatePresence>{open && (
-      <motion.div className="scrim nodrag" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }} onPointerDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <motion.div className="scrim nodrag" initial={{ '--scrim-a': 0 } as any} animate={{ '--scrim-a': 1 } as any} exit={{ '--scrim-a': 0 } as any} transition={{ duration: 0.18 }} onPointerDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
         <motion.div className="modal glass raised" role="dialog" aria-modal="true" aria-label={title} style={width ? { width } : undefined} initial={{ opacity: 0, scale: 0.94, y: 14 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.97, y: 6 }} transition={SPRING.panel}>
           <div className="modal-head"><h2>{title}</h2><LiquidGlassButton variant="ghost" icon tip="Close" kbd="Esc" onClick={onClose}><X /></LiquidGlassButton></div>
           <div className="modal-body scroll">{children}</div>{footer && <div className="modal-foot">{footer}</div>}

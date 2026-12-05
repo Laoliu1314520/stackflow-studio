@@ -27,6 +27,8 @@ pico face detector cascade “facefinder” by Nenad Markuš (MIT), embedded in 
 
 The merging tools use published methods, written for this program without third-party code: exposure fusion after Mertens, Kautz and Van Reeth (2007) for the HDR merge; gradient-based registration after Lucas and Kanade (1981) for lining frames up; shift-and-add onto a finer grid for super-resolution.
 
+The Liquid Glass rendering (2.0) is written for this program without third-party code. It uses standard features of the browser engine (an SVG displacement filter applied as a backdrop filter) and textbook optics (Snell's law); the look is inspired by Apple's Liquid Glass, and no Apple code, asset or measurement is used.
+
 mp4-muxer 5.2.2 (MIT) and webm-muxer 5.1.4 (MIT), by Vanilagy, write the MP4 and WebM files of the time-lapse tool; the video itself is encoded by the encoder built into Electron's browser engine.
 
 esbuild 0.28.2 (MIT), Vite 8.4.1 (MIT), Vitest 5.1.2 (MIT), TypeScript 7.0.2 (Apache-2.0), playwright-core 1.65.2 (Apache-2.0), resedit 3.1.1 (MIT), NSIS 3.09 (zlib/libpng licence, per the NSIS project), 7-Zip (LGPL, per the 7-Zip project).

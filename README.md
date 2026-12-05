@@ -1,18 +1,19 @@
 # StackFlow Studio
 
-Desktop application for three kinds of photographic stacking, with a Liquid Glass interface:
+Desktop application for three kinds of photographic stacking and nine further tools, with a Liquid Glass interface whose panels refract what is behind them:
 
 - **Star Trails** — lighten blending with a clean (averaged) background, sky equalisation, gap filling, comet and reverse-comet modes, airplane and satellite trail detection and masking.
 - **Deep Sky** — star detection, star-pattern alignment, dark / flat / bias calibration, average, trimmed average and kappa-sigma stacking, quality weighting, sky-gradient removal.
 - **Macro Focus** — slice-to-slice alignment (drift, rotation, focus breathing), Laplacian-pyramid and weighted-average fusion, halo suppression.
 - **For all three** — frame quality scores with reasons, smart folder import, method comparison, processing reports, presets, non-destructive tone and colour adjustments, retouching, autosave and crash recovery.
 
-Version 1.1.1. Windows 10/11 x64 is the release target; the same code runs on Linux, where the automated tests run.
+Version 2.0.0. Windows 10/11 x64 is the release target; the same code runs on Linux, where the automated tests run.
 
 | Document | What it is |
 |---|---|
 | [docs/USER-GUIDE.md](docs/USER-GUIDE.md) | How to use the application (also built into it: Settings → Help) |
-| [docs/RELEASE-NOTES.md](docs/RELEASE-NOTES.md) | What changed in 1.1 |
+| [docs/RELEASE-NOTES.md](docs/RELEASE-NOTES.md) | What changed in 2.0 and before |
+| [docs/LIQUID-GLASS.md](docs/LIQUID-GLASS.md) | How the glass is rendered: the optical model, the engine, the tests |
 | [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md) | What it does not do and what is unverified |
 | [docs/TEST-REPORT.md](docs/TEST-REPORT.md) | What was tested, how, and what was not |
 | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | Measured performance before and after |

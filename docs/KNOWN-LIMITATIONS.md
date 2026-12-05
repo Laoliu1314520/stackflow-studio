@@ -1,6 +1,6 @@
-# StackFlow Studio 1.5.0 — Known limitations
+# StackFlow Studio 2.0.0 — Known limitations
 
-This document says plainly what version 1.5.0 does not do, what has not been verified, and how each item of the Phase 2 plan ended up. Nothing listed here as missing is shown as a working control in the application.
+This document says plainly what version 2.0.0 does not do, what has not been verified, and how each item of the Phase 2 plan ended up. Nothing listed here as missing is shown as a working control in the application.
 
 ## Trail detection: what it finds and what it misses
 
@@ -17,10 +17,25 @@ Measured on real photographs with hand-marked streaks (see the test report): 72%
 - **Shoot coach** counts over one shoot. It does not know the crop factor, stabilisation or flash, and treats a deliberate blur like an accident. With fewer than about twenty photographs it usually says nothing.
 - H.264 video encoding depends on the computer; where it is missing the video is WebM (VP9).
 
+## The glass: what it does not do
+
+- **It has not been seen on a graphics chip.** Both machines it was tested on draw in software. The refraction was measured there and is right (the figures are in the test report), but how fast a graphics chip draws it was not measured. On the software machines the full glass is slow when the whole backdrop moves under it, which is why a computer without a graphics chip is given plain panels from the start and why the Automatic level steps down when drawing is slow.
+- **The glass cannot see its backdrop.** A page has no access to the pixels behind an element, so the material cannot measure how bright or how busy its backdrop is. It adapts to the theme and to what the program knows is behind a surface: the brightness of the photograph in the viewer, the artwork of the start-page plates, the backdrop chosen in the laboratory. Over anything else it uses the tint of the theme. Thick glass (dialogs, side panels) carries enough frost and tint to stay readable regardless; small controls placed directly over a harsh pattern can be harder to read.
+- **Glass inside glass does not bend.** A button in a panel or a panel in a dialog is lit as glass but refracts nothing: the browser engine would hand it only its parent, not the page behind. So most buttons and fields, which sit in panels, are lit but do not refract.
+- **Cards in long lists do not bend**, on purpose (Pick the best, the frame strips): they are content, and there can be hundreds.
+- **The number of refracting surfaces is capped** by the rendering level (72, 48, 20, 8, 0). Surfaces that float (menus, dialogs, bars) and large ones come first.
+- **The model is a designed lens, not a simulation of a particular piece of glass.** The fall of the bending across the bezel follows Snell's law for a rounded profile; its size is set by the sliders, and it is limited so that the backdrop is never folded over itself. The largest shift of the default material on a medium panel is about 6 pixels.
+- **The colour fringe is three colours, not a spectrum**: red, green and blue are displaced separately. From Balanced down there is none.
+- **The backdrop is moved by whole device pixels.** The browser engine does not interpolate between pixels when it displaces the backdrop (at least on the software-drawn machines this was measured on), so the bent picture is made of pixel steps, which half a pixel of blur in the filter hides. One consequence: at any one point the colour fringe is either nothing or one pixel wide, and the Dispersion slider changes how much of the edge shows it rather than widening it smoothly. On a screen of twice the density the steps are half as large.
+- **During a fade** (a dialog or menu appearing) the surface is drawn without its backdrop for the fraction of a second the fade lasts, then with it. This is how the browser engine treats a transparent parent.
+- **While a slider of the material is dragged**, surfaces are given their new optics a few per frame, so for a moment some show the old material.
+- **Twice the pixel density was tested on Linux only**; Windows scaling of 125% and 150%, and touch, were not tested.
+- **The drawing-speed measurement cannot tell why drawing is slow.** A long scroll that is slow for another reason also takes the glass a level down. It lasts until the program is closed, and the level can be set by hand.
+
 ## "Every device": what that rests on
 
-- The program was run on **two machines** for this release: a two-core Linux machine that draws in software, and GitHub's Windows Server 2025 machine (4 cores, 16 GB, no graphics chip). It has not been run on a laptop with integrated graphics, a high-resolution or touch screen, or your computer.
-- **The lighter look is decided from drawing speed measured in the window.** The rule is tested with made-up drawing times, and that the look changes is tested in the real window; no real slow graphics chip was at hand to see it trigger by itself.
+- The program was run on **two machines** for this release: a two-core Linux machine that draws in software, and GitHub's Windows Server 2025 machine (4 cores, 16 GB, no graphics chip). It has not been run on a laptop with integrated graphics, a computer with a graphics chip, a touch screen, or your computer.
+- **The lighter look is decided from drawing speed measured in the window**, at rest and while something scrolls. The rule and the collecting of times are tested with made-up drawing times, and that the look changes level by level is tested in the real window; that the scroll of a real list feeds the measurement is not covered by an automatic test, and no real slow graphics chip was at hand to see it trigger by itself.
 - **How smooth long lists are was measured under software drawing** (the figures are in the test report). They compare this version with the last on one machine; they are not frame rates to expect on a graphics chip.
 - Windows on ARM, Windows 10 before version 1809 and 32-bit Windows are not supported.
 
@@ -80,7 +95,7 @@ Not present: curves, clarity, dehaze, noise reduction, sharpening, rotation, vig
 
 ## Interface
 
-- The glass material is real backdrop blur with saturation, edge highlights and layered shadows. It does not bend the image behind it (no optical refraction).
+- The glass refracts since 2.0; what it does not do is listed at the top of this document.
 - The histogram redraws immediately; it does not animate between states.
 
 ## How each part of the Phase 2 plan ended up

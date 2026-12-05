@@ -4,7 +4,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import { coach, cull, deflickerGains, findSeries, groupSimilar, hamming, NOISY, xmpSidecar, type Photo } from '../src/shared/tools';
-import { usageLimits, drawsSlowly } from '../src/shared/types';
+import { usageLimits, drawsSlowly, MotionPacing } from '../src/shared/types';
 import { subjectMasks } from '../src/engine/action';
 import { findFaces } from '../src/engine/faces';
 import { Pool } from '../src/engine/pool';
@@ -192,6 +192,14 @@ describe('how fast the window is drawn', () => {
     expect(drawsSlowly(at(16.7))).toBe(false); expect(drawsSlowly(at(8.3))).toBe(false); expect(drawsSlowly(at(28))).toBe(false); expect(drawsSlowly(at(34))).toBe(true); expect(drawsSlowly(at(66))).toBe(true);
     expect(drawsSlowly([...at(16.7, 80), 400, 900, 1200, 300, 2000])).toBe(false); // a file being loaded held the window up five times: still a fast computer
     expect(drawsSlowly([...at(16.7, 30), ...at(45, 60)])).toBe(true); expect(drawsSlowly(at(45, 39))).toBeNull(); expect(drawsSlowly([])).toBeNull(); expect(drawsSlowly(Array(90).fill(600))).toBeNull(); // (nothing but pauses: the window was hidden)
+  });
+  it('drawing times are collected only while something moves, across separate bursts of movement', () => {
+    const p = new MotionPacing(6, 100); expect(p.frame(0)).toBe(false); // nothing has moved yet: not interested in pictures
+    p.touch(1000); for (const t of [1010, 1050, 1090]) expect(p.frame(t)).toBe(true); expect(p.take()).toBeNull(); // two times so far (40, 40)
+    expect(p.frame(1300)).toBe(false); // the movement stopped 100 ms after the last touch: the pause is not a drawing time
+    p.touch(5000); for (const t of [5005, 5025, 5045]) p.frame(t); p.touch(5050); for (const t of [5065, 5085, 5105]) expect(p.frame(t)).toBe(true); // touched again while moving: it goes on
+    expect(p.take()).toEqual([40, 40, 20, 20, 20, 20, 20]); expect(p.take()).toBeNull(); // the time across the pause (1090 → 5005) is not among them
+    const slowScroll = new MotionPacing(); slowScroll.touch(0); let t = 0; while (!slowScroll.frame((t += 45)) || true) { slowScroll.touch(t); const g = slowScroll.take(); if (g) { expect(drawsSlowly(g)).toBe(true); break; } }
   });
 });
 

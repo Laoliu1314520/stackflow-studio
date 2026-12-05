@@ -4,6 +4,21 @@ Severity: **P0** wrong data, data loss, crash or blocked installation · **P1** 
 
 "Verified by" names the automated check that fails without the fix. Unit tests are in `tests/*.test.ts`; end-to-end checks are in `tests/e2e/`.
 
+## Found and fixed while building 2.0 (Liquid Glass)
+
+None of these was in a published version; they were found by the new acceptance tests or by looking at screenshots, and are listed because each now has a check.
+
+| ID | Sev. | Problem | Cause | Fix | Verified by |
+|---|---|---|---|---|---|
+| G-1 | P3 | Buttons and fields inside a panel were drawn dark and garbled. | The CSS variable that carries a surface's filter was inherited, so a button took its panel's filter, which is made for the panel's size. | The variable is registered as not inherited. | `glass.mjs`: rendering levels (no surface points at a filter that does not belong to it) |
+| G-2 | P3 | After a change of rendering level, small controls pointed at a filter that no longer existed and showed no backdrop treatment at all; while a slider was dragged, surfaces could flicker. | All filters were deleted the moment the material changed. | Filters belong to a generation; an old one stays until the surface has its new one, and a surface that may no longer refract is cleared. | `glass.mjs`: rendering levels |
+| G-3 | P3 | Reduce transparency no longer gave solid panels. | The new surface rule outranked the old rule for reduced transparency. | A rule written to outrank it. | `run.mjs`: settings (dark theme, reduced transparency…) and slow drawing |
+| G-4 | P3 | Surface tint had no effect on surfaces that stand over a declared backdrop (viewer panels, start-page plates, the laboratory). | The rule for a declared backdrop overwrote the tint. | The tint is prepared for a light and a dark base, and the rule picks between them. | `glass.mjs`: every property (surface tint) |
+| G-5 | P3 | How far a pressed button is squeezed followed the Animation slider one change late. | Buttons read the value when they were last drawn. | The values are a small store that buttons follow. | `glass.mjs`: every property (animation) |
+| G-6 | P3 | After Roundness changed, the optics of a surface still used the old corner. | The corner was read only when a surface changed size. | Read again when the material changes. | `glass.mjs`: every property (roundness: the corner of the surface and of its optics alike) |
+| G-7 | P3 | The label of the chosen segment was white on a white thumb on dark glass in the light theme (the Frame / Result switch under a dark photograph). | The thumb kept the bright style of the light theme. | On dark glass the thumb is the faint lens of the dark theme. | Seen in a screenshot; checked by reading the applied style, no measuring test |
+| G-8 | P2 | The measurement of drawing speed ran only while the window was at rest, when glass costs nothing. | It was written for blur. | Times are also collected while something scrolls (`MotionPacing`), and counted separately. | `tools.test.ts` (collector); `run.mjs`: slow drawing (the two kinds are counted apart). That a real scroll feeds it has no automatic test. |
+
 ## Found and fixed in 1.1.1
 
 Reported from the first run on a real Windows laptop (32 GB, Nikon Z8 files): memory at 31.0 of 31.1 GB two frames into a 119-frame stack, Cancel without effect, airplane detection without visible effect.

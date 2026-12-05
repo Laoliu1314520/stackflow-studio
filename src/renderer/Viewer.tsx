@@ -13,6 +13,10 @@ import { useApp } from './store';
 /** Small linear copy of what the viewer shows; feeds the histogram and the pixel inspector. */
 export const useProxy = create<{ key: string; width: number; height: number; data: Float32Array | null }>(() => ({ key: '', width: 0, height: 0, data: null }));
 export const viewerRef: { current: GLViewer | null } = { current: null };
+/** Whether the picture in the viewer is dark or light on the whole, for the glass that floats over it (it cannot see its own backdrop). From the small copy of the picture; undefined while there is none. */
+export function useOver(): 'dark' | 'light' | undefined {
+  const d = useProxy((s) => s.data); return useMemo(() => { if (!d || d.length < 3) return undefined; let sum = 0, n = 0; for (let i = 0; i < d.length; i += 3 * 7) { sum += Math.sqrt(Math.max(0, Math.min(1, 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]))); n++; } return sum / n < 0.5 ? 'dark' : 'light'; }, [d]);
+}
 
 function surround(): [number, number, number] { const c = getComputedStyle(document.documentElement).getPropertyValue('--surround').trim(); const n = parseInt(c.slice(1), 16); return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]; }
 
@@ -139,6 +143,8 @@ export function Viewer() {
   const dets = !showResult && selected?.detections ? selected.detections : []; const masks = !showResult && selected?.masks ? selected.masks : [];
   const path = (pts: number[]) => pts.reduce((a, _, i) => (i % 2 ? a : a + `${i ? 'L' : 'M'}${S(pts[i], pts[i + 1]).join(' ')}`), '') + (pts.length === 2 ? `l0.01 0` : '');
 
+  /* the panels that float over the photograph take dark or light ink from the photograph (see liquid.css, data-photo) */
+  const over = useOver(); useEffect(() => { const root = document.documentElement; if (over) root.dataset.photo = over; else delete root.dataset.photo; return () => { delete root.dataset.photo; }; }, [over]);
   return (
     <div ref={wrap} className={`viewer${dropping ? ' dropping' : ''}`} style={{ cursor }} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp} onPointerLeave={() => { setPtr(null); ptrRef.current = null; }}
       onDoubleClick={(e) => { const v = viewerRef.current; if (!v?.image || tool !== 'pan') return; const q = local(e); if (v.view.fit) v.zoomTo(1, q.x, q.y); else v.fit(); }}

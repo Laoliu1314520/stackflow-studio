@@ -16,12 +16,16 @@ export async function testData() {
   mkdirSync(dir, { recursive: true }); await build({ entryPoints: ['tests/e2e/data.ts'], bundle: true, platform: 'node', format: 'esm', target: 'node22', outfile: 'dist/e2e-data.mjs', external: ['sharp'], logLevel: 'warning', banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" } });
   const out = execFileSync(process.execPath, ['dist/e2e-data.mjs', dir], { encoding: 'utf8', maxBuffer: 1 << 26 }); writeFileSync(list, out); return JSON.parse(out);
 }
-export async function launch({ glass = true, size = { width: 1480, height: 940 }, userData, env = {} } = {}) {
+export async function launch({ glass = true, size = { width: 1480, height: 940 }, userData, env = {}, scale = 1 } = {}) {
   const work = userData ?? mkdtempSync(join(tmpdir(), 'sf-e2e-')); const openFile = join(work, 'open.json'); writeFileSync(openFile, '[]'); const saveDir = join(work, 'saved ñ 夜'); mkdirSync(saveDir, { recursive: true }); // spaces and non-ASCII characters in the export / project folder
   // SF_APP_DIR points the same tests at a packaged application folder instead of the development tree
-  const app = await _electron.launch({ executablePath: join(ROOT, 'node_modules/electron/dist', process.platform === 'win32' ? 'electron.exe' : 'electron'), args: [process.env.SF_APP_DIR ?? '.', '--no-sandbox', `--window-size=${size.width},${size.height}`, '--force-device-scale-factor=1'], cwd: ROOT,
+  const app = await _electron.launch({ executablePath: join(ROOT, 'node_modules/electron/dist', process.platform === 'win32' ? 'electron.exe' : 'electron'), args: [process.env.SF_APP_DIR ?? '.', '--no-sandbox', `--window-size=${size.width},${size.height}`, ...(scale === 1 ? [] : [`--force-device-scale-factor=${scale}`])], cwd: ROOT,
     env: { ...process.env, NODE_OPTIONS: '', SF_USER_DATA: join(work, 'user'), SF_TEST_OPEN: openFile, SF_TEST_SAVE: saveDir, SF_TEST_GL: 'software', SF_TEST_ASK: '1', SF_TEST_NOTIFY: join(work, 'notify.log'), ...(glass ? { SF_FORCE_GLASS: '1' } : {}), ...env } });
-  const page = await app.firstWindow(); await page.setViewportSize(size).catch(() => {}); page.on('console', (m) => { if (m.type() === 'error') console.log('  [console error]', m.text()); }); page.on('pageerror', (e) => console.log('  [page error]', e.message));
+  const page = await app.firstWindow();
+  // `scale` other than 1 runs the whole program at that pixel density (2 = twice as many device pixels each way), as on a high-density
+  // screen. The window then has its real size, so the screen the test runs on must be large enough for it; no size is emulated, because
+  // the emulation would also force the density back to 1.
+  if (scale === 1) await page.setViewportSize(size).catch(() => {});
   await page.waitForSelector('.topbar');
   return { app, page, work, saveDir, setOpen: (files) => writeFileSync(openFile, JSON.stringify(files)), shot: (name) => page.screenshot({ path: join(SHOTS, name + '.png') }) };
 }

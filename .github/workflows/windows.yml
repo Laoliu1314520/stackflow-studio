@@ -17,10 +17,24 @@ jobs:
           node-version: 22
       - run: npm ci
       - run: npm test
+  glass:
+    name: Liquid Glass (rendering measured from screenshots of the real window)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run build
+      - name: Make sure the Electron runtime is downloaded
+        run: node node_modules/electron/install.js
+      - run: node tests/e2e/glass.mjs
   e2e:
     name: End-to-end (real application window)
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

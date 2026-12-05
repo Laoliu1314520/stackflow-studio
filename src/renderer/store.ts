@@ -19,8 +19,8 @@ export const MODES: Record<Mode, { title: string; blurb: string; unit: string }>
 };
 
 export interface State {
-  ready: boolean; settings: Settings; sys: SysInfo | null; stats: SysStats | null; displayGpu: string; version: string; /** the blur behind the glass has been turned off for this session because the window was drawn slowly */ lite: boolean;
-  view: 'home' | 'editor' | 'tools'; project: Project | null; projectPath: string | null; dirty: boolean;
+  ready: boolean; settings: Settings; sys: SysInfo | null; stats: SysStats | null; displayGpu: string; version: string; /** the blur behind the glass has been turned off for this session because the window was drawn slowly */ lite: boolean; /** the rendering level of the glass in effect when the setting is Automatic */ glassLevel: import('../shared/liquid').Quality;
+  view: 'home' | 'editor' | 'tools' | 'lab'; project: Project | null; projectPath: string | null; dirty: boolean;
   selectedId: string | null; /** frames picked in the library with Shift-click, Ctrl-click or Ctrl+A */ picked: string[]; showResult: boolean; compare: boolean; tool: Tool; brush: number; cloneOffset: { dx: number; dy: number };
   job: JobProgress | null; preview: { width: number; height: number; data: Uint8ClampedArray } | null; resultVersion: number;
   panels: { left: boolean; right: boolean; film: boolean }; modal: null | 'settings' | 'export' | 'shortcuts' | 'report' | 'preset'; rightTab: 'stack' | 'adjust' | 'artifacts'; filter: 'all' | 'accepted' | 'rejected'; importKind: FrameKind;
@@ -93,7 +93,7 @@ export const useApp = create<State>((set, get) => {
   const patchFrame = (id: string, patch: Partial<Frame>) => { const p = get().project; if (!p) return; const i = p.frames.findIndex((f) => f.id === id); if (i < 0) return; const frames = p.frames.slice(); frames[i] = { ...frames[i], ...patch }; set({ project: { ...p, frames } }); };
 
   return {
-    ready: false, settings: { theme: 'system', reducedMotion: 'system', reducedTransparency: false, experience: 'beginner', threads: 0, memoryGb: 0, exportFormat: 'tiff16', recent: [] }, sys: null, stats: null, displayGpu: '', version: '', lite: false,
+    ready: false, settings: { theme: 'system', reducedMotion: 'system', reducedTransparency: false, experience: 'beginner', threads: 0, memoryGb: 0, exportFormat: 'tiff16', recent: [] }, sys: null, stats: null, displayGpu: '', version: '', lite: false, glassLevel: 'high',
     view: 'home', project: null, projectPath: null, dirty: false, selectedId: null, picked: [], showResult: false, compare: false, tool: 'pan', brush: 40, cloneOffset: { dx: 80, dy: 0 },
     job: null, preview: null, resultVersion: 0, panels: { left: true, right: true, film: true }, modal: null, rightTab: 'stack', filter: 'all', importKind: 'light', inspector: false, toasts: [], undoStack: [], redoStack: [], busy: null, zoomLabel: 'Fit', alt: null, compareAlt: false, smart: null, autosaves: [], scan: null, cancelling: false,
     set: (p) => set(p),

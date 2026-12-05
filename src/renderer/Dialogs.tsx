@@ -5,6 +5,8 @@ import type { ExportOptions } from '../shared/types';
 import { sf } from './api';
 import { AnimatedSegmentedControl, GlassDropdown, GlassModal, GlassSlider, GlassToggle, LiquidGlassButton } from './glass';
 import { assess, hms, MODES, useApp } from './store';
+import { MaterialControls } from './liquid/Lab';
+import { QUALITIES } from '../shared/liquid';
 
 export const SHORTCUTS: [string, string][] = [
   ['Import photographs', 'Ctrl+I'], ['Open project', 'Ctrl+O'], ['Save project / Save as', 'Ctrl+S / Ctrl+Shift+S'], ['Export image', 'Ctrl+E'], ['Stack', 'Ctrl+Enter'], ['Cancel stacking, close dialog, leave tool', 'Esc'],
@@ -23,8 +25,11 @@ export function SettingsDialog() {
       <div className="section-title">Appearance</div>
       <div className="row"><div className="name">Theme</div><AnimatedSegmentedControl label="Theme" value={st.theme} onChange={(theme) => s.setSettings({ theme })} options={[{ value: 'system', label: 'System' }, { value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }]} /></div>
       <div className="row"><div><div className="name">Motion</div><div className="hint">Reduced motion replaces springs and transitions with instant changes.</div></div><AnimatedSegmentedControl label="Motion" value={st.reducedMotion} onChange={(reducedMotion) => s.setSettings({ reducedMotion })} options={[{ value: 'system', label: 'System' }, { value: 'off', label: 'Full' }, { value: 'on', label: 'Reduced' }]} /></div>
-      <GlassToggle label="Reduce transparency" hint="Solid panels instead of blurred glass. Also lighter on integrated graphics." checked={st.reducedTransparency} onChange={(reducedTransparency) => s.setSettings({ reducedTransparency })} />
-      <GlassToggle label="Lighten the look when drawing is slow" hint={s.lite ? 'In effect now: this computer drew the window at fewer than about 30 pictures a second, so the blur behind the glass is off until the program is closed.' : 'The program measures how fast the window is drawn. Below about 30 pictures a second, the blur behind the glass is turned off for the session, so that everything keeps moving smoothly.'} checked={st.autoLite !== false} onChange={(autoLite) => { s.setSettings({ autoLite }); if (!autoLite) s.set({ lite: false }); }} disabled={st.reducedTransparency} />
+      <GlassToggle label="Reduce transparency" hint="Plain solid panels instead of glass. The lightest look, for any computer." checked={st.reducedTransparency} onChange={(reducedTransparency) => s.setSettings({ reducedTransparency })} />
+      <GlassToggle label="Lighten the look when drawing is slow" hint={s.lite ? 'In effect now: this computer drew the window at fewer than about 30 pictures a second even with the simplest glass, so plain panels are shown until the program is closed.' : s.glassLevel !== 'high' && (st.glass?.quality ?? 'auto') === 'auto' ? `In effect now: drawing was slow, so the glass is rendered at the ${QUALITIES[s.glassLevel].label} level until the program is closed.` : 'The program measures how fast the window is drawn, above all while something scrolls. Below about 30 pictures a second the glass is rendered more simply, one level at a time, and at the last step replaced by plain panels for the session.'} checked={st.autoLite !== false} onChange={(autoLite) => { s.setSettings({ autoLite }); if (!autoLite) s.set({ lite: false, glassLevel: 'high' }); }} disabled={st.reducedTransparency} />
+      <div className="section-title">Glass</div>
+      <MaterialControls />
+      <div className="row"><div><div className="name">Material laboratory</div><div className="hint">Every property of the glass on a slider, over a grid, a photograph and a moving backdrop.</div></div><LiquidGlassButton data-testid="open-lab" onClick={() => s.set({ modal: null, view: 'lab' })}>Open</LiquidGlassButton></div>
       <div className="section-title">New projects</div>
       <div className="row"><div><div className="name">Start in</div><div className="hint">Beginner chooses every parameter for you. You can switch at any time.</div></div><AnimatedSegmentedControl label="Default experience" value={st.experience} onChange={(experience) => s.setSettings({ experience })} options={[{ value: 'beginner', label: 'Beginner' }, { value: 'pro', label: 'Professional' }]} /></div>
       <div className="section-title">Processing</div>

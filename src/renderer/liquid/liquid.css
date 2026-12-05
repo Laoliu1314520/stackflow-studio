@@ -1,0 +1,174 @@
+/* Liquid Glass: the light on the material.
+   The bending of the backdrop is done by the engine (engine.ts), which gives every surface its filter in --lg-filter. Everything in this
+   file is light, shade and tint laid around and over that: from the outside in, the ambient shadow, the rim, the shading that gives the
+   slab its thickness, the nearly colourless body, and the sheen. Text and icons are ordinary children of the surface and are drawn on
+   top, untouched by any of it.
+   The numbers come from the material (shared/liquid.ts → materialVars): --lg-light, --lg-spec, --lg-depth, --lg-shadow, --lg-angle,
+   --lg-veil, --lg-tint, --lg-frost, --lg-disp, --lg-round, --lg-t. */
+/* A surface's filter and its pointer highlight belong to that surface alone. Left to inherit, a button inside a panel would take the
+   panel's filter, which is made for the panel's size, and draw garbage. */
+@property --lg-filter { syntax: '*'; inherits: false; }
+@property --lg-mx { syntax: '*'; inherits: false; }
+@property --lg-my { syntax: '*'; inherits: false; }
+:root {
+  --lg-light: .62; --lg-spec: .55; --lg-depth: .48; --lg-shadow: .5; --lg-angle: -35deg; --lg-veil: .149; --lg-tint: 255 255 255; --lg-frost: 1.4px; --lg-disp: .36; --lg-round: 1; --lg-t: 315ms;
+  /* what a surface shows until its filter is ready, and at the Compatibility level: ordinary frosted glass */
+  --lg-fallback: blur(calc(var(--lg-frost) * 2 + 6px)) saturate(1.2);
+  --lg-rim: 1; --lg-shade: 16 22 38; --lg-dark: 1; --lg-veil-k: 1; --lg-veil-plus: 0;
+  --r-xl: calc(28px * var(--lg-round)); --r-l: calc(22px * var(--lg-round)); --r-m: calc(12px * var(--lg-round)); --r-s: calc(9px * var(--lg-round));
+  --lg-ease: cubic-bezier(.2, .9, .25, 1.06);
+}
+/* Over a dark backdrop the rim is held back (no glowing outlines), the shadows are deeper, and the body carries more tint so that light text stays readable. */
+[data-theme='dark'] { --lg-rim: .4; --lg-shade: 0 0 0; --lg-dark: 2; --lg-veil-k: 1.5; --lg-veil-plus: .12; }
+
+/* ---- the surface: medium weight (bars, cards, menus) ---- */
+/* (the second selector outranks the older rule that gave floating surfaces a nearly solid fill: they are glass now, with a denser body, set further down) */
+.glass, .glass.glass {
+  --w-veil: calc((var(--lg-veil) + .03) * var(--lg-veil-k) + var(--lg-veil-plus)); --w-depth: var(--lg-depth); --w-sheen: 1;
+  background:
+    radial-gradient(220px 150px at var(--lg-mx, 22%) var(--lg-my, -12%), rgb(255 255 255 / calc(.17 * var(--lg-spec) * var(--lg-rim) * var(--w-sheen))), transparent 70%),
+    linear-gradient(calc(180deg + var(--lg-angle)), rgb(var(--lg-tint) / calc(var(--w-veil) + .09 * var(--lg-light) * var(--lg-rim))), rgb(var(--lg-tint) / var(--w-veil)) 38%, rgb(var(--lg-tint) / calc(var(--w-veil) * .8)));
+  -webkit-backdrop-filter: var(--lg-filter, var(--lg-fallback)); backdrop-filter: var(--lg-filter, var(--lg-fallback));
+  box-shadow:
+    inset 0 0 0 .5px rgb(255 255 255 / calc(.14 * var(--lg-rim))),
+    inset 0 calc(12px * var(--w-depth)) calc(18px * var(--w-depth)) calc(-13px * var(--w-depth)) rgb(255 255 255 / calc(.34 * var(--lg-light) * var(--lg-rim))),
+    inset 0 calc(-16px * var(--w-depth)) calc(24px * var(--w-depth)) calc(-18px * var(--w-depth)) rgb(var(--lg-shade) / calc(.13 * var(--lg-dark))),
+    0 1px 2px rgb(var(--lg-shade) / calc(.045 * var(--lg-dark))),
+    0 calc(18px * var(--lg-shadow) + 5px) calc(48px * var(--lg-shadow) + 10px) -20px rgb(var(--lg-shade) / calc(.3 * var(--lg-shadow) * var(--lg-dark)));
+  transition: box-shadow var(--lg-t) var(--ease), background-color var(--lg-t) var(--ease);
+}
+/* The rim: a hair of light all round, brightest on the side the light comes from, faint on the far side. It shows the thickness; it is not a border. */
+.glass::before { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; padding: 1px; opacity: 1;
+  background: linear-gradient(calc(180deg + var(--lg-angle)), rgb(255 255 255 / calc((.1 + .86 * var(--lg-light)) * var(--lg-rim))), rgb(255 255 255 / calc(.13 * var(--lg-rim))) 32%, rgb(255 255 255 / calc(.04 * var(--lg-rim))) 64%, rgb(255 255 255 / calc(.5 * var(--lg-light) * var(--lg-rim))));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; }
+/* Where the rim turns a corner the light splits slightly: a warm trace towards the light, a cool one away from it. Tied to the dispersion of the material. */
+.glass::after { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; padding: 1.5px; opacity: calc(.55 * var(--lg-disp) * var(--lg-rim));
+  background: conic-gradient(from calc(var(--lg-angle) - 45deg), rgb(255 196 150) 0 4%, transparent 11% 39%, rgb(150 205 255) 46% 54%, transparent 61% 89%, rgb(255 196 150) 96%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; }
+.glass.raised { box-shadow:
+    inset 0 0 0 .5px rgb(255 255 255 / calc(.14 * var(--lg-rim))),
+    inset 0 calc(12px * var(--w-depth)) calc(18px * var(--w-depth)) calc(-13px * var(--w-depth)) rgb(255 255 255 / calc(.34 * var(--lg-light) * var(--lg-rim))),
+    inset 0 calc(-16px * var(--w-depth)) calc(24px * var(--w-depth)) calc(-18px * var(--w-depth)) rgb(var(--lg-shade) / calc(.13 * var(--lg-dark))),
+    0 2px 4px rgb(var(--lg-shade) / calc(.05 * var(--lg-dark))),
+    0 calc(34px * var(--lg-shadow) + 8px) calc(80px * var(--lg-shadow) + 14px) -28px rgb(var(--lg-shade) / calc(.42 * var(--lg-shadow) * var(--lg-dark))); }
+.glass.flat { box-shadow:
+    inset 0 0 0 .5px rgb(255 255 255 / calc(.14 * var(--lg-rim))),
+    inset 0 calc(10px * var(--w-depth)) calc(16px * var(--w-depth)) calc(-12px * var(--w-depth)) rgb(255 255 255 / calc(.3 * var(--lg-light) * var(--lg-rim))),
+    inset 0 calc(-14px * var(--w-depth)) calc(20px * var(--w-depth)) calc(-16px * var(--w-depth)) rgb(var(--lg-shade) / calc(.1 * var(--lg-dark))),
+    0 1px 2px rgb(var(--lg-shade) / calc(.04 * var(--lg-dark))),
+    0 calc(10px * var(--lg-shadow) + 3px) calc(26px * var(--lg-shadow) + 6px) -14px rgb(var(--lg-shade) / calc(.24 * var(--lg-shadow) * var(--lg-dark))); }
+
+/* ---- adapting to the backdrop ----
+   A page cannot see what is behind an element, so the glass cannot measure its backdrop. Where the program knows what is behind a
+   surface (a night-sky photograph in the viewer, the artwork of a start-page card, the backdrop chosen in the laboratory), it says so
+   with data-lg-over, and the glass takes the tint and the ink that read well there. */
+[data-lg-over='dark'] .glass, .glass[data-lg-over='dark'], [data-photo='dark'] .glass.hud, [data-photo='dark'] .glass.inspector, [data-photo='dark'] .glass.alt-bar, [data-photo='dark'] .glass.toolbar { --lg-tint: var(--lg-tint-d, 30 34 44); --lg-rim: .5; --lg-shade: 0 0 0; --lg-dark: 1.6; --lg-veil-k: 1; --lg-veil-plus: .04; color: #F2F4F8; --ink: #F2F4F8; --ink2: #C5CAD3; --ink3: #A9AFBA; --field: rgba(255, 255, 255, .1); --field-hover: rgba(255, 255, 255, .16); --hair: rgba(255, 255, 255, .12); --accent-ink: #B9D0EC; --accent-soft: rgba(143, 175, 214, .22); }
+[data-lg-over='light'] .glass, .glass[data-lg-over='light'], [data-photo='light'] .glass.hud, [data-photo='light'] .glass.inspector, [data-photo='light'] .glass.alt-bar, [data-photo='light'] .glass.toolbar { --lg-tint: var(--lg-tint-l, 255 255 255); --lg-rim: 1; --lg-shade: 16 22 38; --lg-dark: 1; --lg-veil-k: 1; --lg-veil-plus: 0; color: #16181D; --ink: #16181D; --ink2: #5A5F68; --ink3: #70757F; --field: rgba(22, 28, 45, .06); --field-hover: rgba(22, 28, 45, .1); --hair: rgba(22, 28, 45, .1); }
+/* over a busy backdrop the body carries more frost and more tint; the bezel keeps its optics */
+[data-lg-over] .glass, .glass[data-lg-over] { --lg-fallback: blur(calc(var(--lg-frost) * 3 + 12px)) saturate(1.2); }
+
+/* ---- thick weight: dialogs, side panels, the panels that carry dense text. More depth, more tint, the same material. ---- */
+.glass.modal, .glass.side, .glass.inspector, .glass.hud { --w-veil: calc((var(--lg-veil) * 1.6 + .2) * var(--lg-veil-k) + var(--lg-veil-plus)); --w-depth: calc(var(--lg-depth) * 1.25); --lg-fallback: blur(calc(var(--lg-frost) * 3 + 14px)) saturate(1.2); }
+/* Surfaces that float over photographs or over arbitrary content: the body is denser, so that the words on it never depend on what is behind. The rim and the bezel keep their optics. */
+.glass.dense, .mode-plate.glass, .menu.glass, .tooltip.glass, .toast.glass, .busy.glass, .alt-bar.glass { --w-veil: calc((var(--lg-veil) * 1.4 + .34) * var(--lg-veil-k) + var(--lg-veil-plus)); }
+.glass.modal { --w-veil: calc((var(--lg-veil) * 1.4 + .5) * var(--lg-veil-k) + var(--lg-veil-plus)); }
+/* The dim behind a dialog is a plain colour: a blur there would stand between the dialog and the page, and the dialog would have nothing left to refract. */
+.scrim { -webkit-backdrop-filter: none; backdrop-filter: none; background: color-mix(in oklab, var(--bg2) calc(46% * var(--scrim-a, 1)), transparent); }
+
+/* ---- thin weight: buttons, fields, segmented controls ---- */
+.btn { --w-veil: calc((var(--lg-veil) * .8 + .2) * var(--lg-veil-k) + var(--lg-veil-plus)); border-radius: var(--r-m);
+  background:
+    radial-gradient(90px 60px at var(--lg-mx, 30%) var(--lg-my, -30%), rgb(255 255 255 / calc(.22 * var(--lg-spec) * var(--lg-rim))), transparent 72%),
+    linear-gradient(calc(180deg + var(--lg-angle)), rgb(var(--lg-tint) / calc(var(--w-veil) + .12 * var(--lg-light) * var(--lg-rim))), rgb(var(--lg-tint) / var(--w-veil)) 45%, rgb(var(--lg-tint) / calc(var(--w-veil) * .82)));
+  -webkit-backdrop-filter: var(--lg-filter, none); backdrop-filter: var(--lg-filter, none);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / calc((.1 + .7 * var(--lg-light)) * var(--lg-rim))), inset 0 0 0 .5px rgb(255 255 255 / calc(.2 * var(--lg-rim))), inset 0 -1px 0 rgb(var(--lg-shade) / calc(.07 * var(--lg-dark))),
+    inset 0 calc(-7px * var(--lg-depth)) calc(9px * var(--lg-depth)) calc(-7px * var(--lg-depth)) rgb(var(--lg-shade) / calc(.1 * var(--lg-dark))),
+    0 1px 1.5px rgb(var(--lg-shade) / calc(.07 * var(--lg-dark))), 0 calc(6px * var(--lg-shadow) + 1px) calc(14px * var(--lg-shadow) + 3px) -8px rgb(var(--lg-shade) / calc(.22 * var(--lg-shadow) * var(--lg-dark)));
+  transition: box-shadow var(--lg-t) var(--ease), background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease); }
+.btn:hover:not(:disabled) { --w-veil: calc((var(--lg-veil) * .8 + .28) * var(--lg-veil-k) + var(--lg-veil-plus));
+  background:
+    radial-gradient(90px 60px at var(--lg-mx, 30%) var(--lg-my, -30%), rgb(255 255 255 / calc(.34 * var(--lg-spec) * var(--lg-rim))), transparent 72%),
+    linear-gradient(calc(180deg + var(--lg-angle)), rgb(var(--lg-tint) / calc(var(--w-veil) + .12 * var(--lg-light) * var(--lg-rim))), rgb(var(--lg-tint) / var(--w-veil)) 45%, rgb(var(--lg-tint) / calc(var(--w-veil) * .82)));
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / calc((.1 + .8 * var(--lg-light)) * var(--lg-rim))), inset 0 0 0 .5px rgb(255 255 255 / calc(.24 * var(--lg-rim))), inset 0 -1px 0 rgb(var(--lg-shade) / calc(.07 * var(--lg-dark))),
+    inset 0 calc(-7px * var(--lg-depth)) calc(9px * var(--lg-depth)) calc(-7px * var(--lg-depth)) rgb(var(--lg-shade) / calc(.1 * var(--lg-dark))),
+    0 1px 2px rgb(var(--lg-shade) / calc(.08 * var(--lg-dark))), 0 calc(11px * var(--lg-shadow) + 2px) calc(22px * var(--lg-shadow) + 4px) -10px rgb(var(--lg-shade) / calc(.28 * var(--lg-shadow) * var(--lg-dark))); }
+/* The primary action is tinted glass: the accent colour, with the same rim and the same sheen. */
+.btn.primary { -webkit-backdrop-filter: none; backdrop-filter: none;
+  background:
+    radial-gradient(110px 70px at var(--lg-mx, 30%) var(--lg-my, -30%), rgb(255 255 255 / calc(.3 * var(--lg-spec))), transparent 72%),
+    linear-gradient(calc(180deg + var(--lg-angle)), color-mix(in oklab, var(--accent) 80%, white), var(--accent) 55%, color-mix(in oklab, var(--accent) 90%, black));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / calc(.2 + .4 * var(--lg-light))), inset 0 0 0 .5px rgb(255 255 255 / .18), inset 0 calc(-8px * var(--lg-depth)) calc(10px * var(--lg-depth)) calc(-7px * var(--lg-depth)) rgb(var(--lg-shade) / .22),
+    0 1px 2px rgb(var(--lg-shade) / calc(.1 * var(--lg-dark))), 0 calc(10px * var(--lg-shadow) + 2px) calc(20px * var(--lg-shadow) + 4px) -9px color-mix(in oklab, var(--accent) 55%, rgb(var(--lg-shade) / .5)); }
+.btn.primary:hover:not(:disabled) { background:
+    radial-gradient(110px 70px at var(--lg-mx, 30%) var(--lg-my, -30%), rgb(255 255 255 / calc(.42 * var(--lg-spec))), transparent 72%),
+    linear-gradient(calc(180deg + var(--lg-angle)), color-mix(in oklab, var(--accent) 72%, white), color-mix(in oklab, var(--accent) 94%, white) 55%, var(--accent)); }
+.btn.ghost, .btn.ghost:hover:not(:disabled) { -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none; }
+.btn.ghost { background: transparent; } .btn.ghost:hover:not(:disabled) { background: var(--field-hover); }
+.btn.on { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--accent-soft); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 35%, transparent), inset 0 1px 0 rgb(255 255 255 / calc(.3 * var(--lg-rim))); }
+.btn.sm { border-radius: var(--r-s); } .btn.lg { border-radius: calc(14px * var(--lg-round)); }
+
+/* Fields are glass set into the surface: lit from below the upper edge instead of above it. */
+.select, .text-input, .seg { -webkit-backdrop-filter: var(--lg-filter, none); backdrop-filter: var(--lg-filter, none);
+  /* (under the shading lies a veil of the body's tint: inside a panel it changes nothing, and where a field stands right over a picture or a list it keeps the label readable) */
+  background: linear-gradient(calc(180deg + var(--lg-angle)), rgb(var(--lg-shade) / calc(.07 * var(--lg-dark))), rgb(var(--lg-shade) / calc(.035 * var(--lg-dark)))), linear-gradient(rgb(var(--lg-tint) / calc((var(--lg-veil) * .8 + .2) * var(--lg-veil-k) + var(--lg-veil-plus))) 0 0);
+  box-shadow: inset 0 1px 2px rgb(var(--lg-shade) / calc(.1 * var(--lg-dark))), inset 0 0 0 .5px rgb(var(--lg-shade) / calc(.06 * var(--lg-dark))), 0 1px 0 rgb(255 255 255 / calc(.5 * var(--lg-light) * var(--lg-rim)));
+  transition: background-color var(--t-hover) var(--ease), box-shadow var(--lg-t) var(--ease); }
+[data-theme='dark'] .select, [data-theme='dark'] .text-input, [data-theme='dark'] .seg { background: linear-gradient(calc(180deg + var(--lg-angle)), rgb(0 0 0 / .26), rgb(255 255 255 / .04)), linear-gradient(rgb(var(--lg-tint) / calc((var(--lg-veil) * .8 + .2) * var(--lg-veil-k) + var(--lg-veil-plus))) 0 0); }
+.select:hover, .text-input:hover { box-shadow: inset 0 1px 2px rgb(var(--lg-shade) / calc(.14 * var(--lg-dark))), inset 0 0 0 .5px rgb(var(--lg-shade) / calc(.1 * var(--lg-dark))), 0 1px 0 rgb(255 255 255 / calc(.6 * var(--lg-light) * var(--lg-rim))); }
+.text-input:focus { box-shadow: 0 0 0 2px var(--accent), inset 0 1px 2px rgb(var(--lg-shade) / calc(.1 * var(--lg-dark))); }
+.select { border-radius: var(--r-s); } .seg { border-radius: calc(11px * var(--lg-round)); }
+/* The moving parts of a control are small lenses: a drop of glass with its own highlight. */
+.seg .seg-thumb, .slider .thumb, .toggle .knob {
+  background: radial-gradient(120% 90% at 30% 10%, rgb(255 255 255 / calc(.5 + .5 * var(--lg-spec))), rgb(255 255 255 / .82) 46%, rgb(236 240 246 / .92));
+  box-shadow: inset 0 1px 0 #fff, inset 0 -2px 3px -1px rgb(var(--lg-shade) / .16), 0 0 0 .5px rgb(var(--lg-shade) / .12), 0 1px 2px rgb(var(--lg-shade) / .2), 0 calc(5px * var(--lg-shadow) + 1px) calc(9px * var(--lg-shadow) + 2px) -3px rgb(var(--lg-shade) / calc(.28 * var(--lg-shadow) * var(--lg-dark))); }
+/* (on dark glass the thumb of a segmented control is a faint lens, so that the light label of the chosen segment stays readable: in the dark theme, and on a surface that stands over a dark picture in the light theme) */
+[data-theme='dark'] .seg .seg-thumb, :is([data-lg-over='dark'] .glass, .glass[data-lg-over='dark'], [data-photo='dark'] .glass:is(.hud, .inspector, .alt-bar, .toolbar)) .seg .seg-thumb { background: radial-gradient(120% 90% at 30% 10%, rgb(255 255 255 / calc(.16 + .12 * var(--lg-spec))), rgb(255 255 255 / .11) 46%, rgb(255 255 255 / .07)); box-shadow: inset 0 1px 0 rgb(255 255 255 / .22), inset 0 0 0 .5px rgb(255 255 255 / .1), 0 1px 3px rgb(0 0 0 / .5); }
+/* (and the other way round: light glass over a bright picture in the dark theme gets the bright thumb back) */
+[data-theme='dark'] :is([data-lg-over='light'] .glass, .glass[data-lg-over='light'], [data-photo='light'] .glass:is(.hud, .inspector, .alt-bar, .toolbar)) .seg .seg-thumb { background: radial-gradient(120% 90% at 30% 10%, rgb(255 255 255 / calc(.5 + .5 * var(--lg-spec))), rgb(255 255 255 / .82) 46%, rgb(236 240 246 / .92)); box-shadow: inset 0 1px 0 #fff, inset 0 -2px 3px -1px rgb(var(--lg-shade) / .16), 0 0 0 .5px rgb(var(--lg-shade) / .12), 0 1px 2px rgb(var(--lg-shade) / .2); }
+.seg .seg-thumb { border-radius: calc(8px * var(--lg-round)); }
+.slider .thumb { transition: transform var(--lg-t) var(--lg-ease), box-shadow var(--lg-t) var(--ease); }
+.slider:hover .thumb { transform: scale(1.1); } .slider.dragging .thumb { transform: scale(calc(var(--lg-press) - .03)); }
+.slider .track, .progress { box-shadow: inset 0 1px 1.5px rgb(var(--lg-shade) / calc(.14 * var(--lg-dark))), 0 1px 0 rgb(255 255 255 / calc(.45 * var(--lg-light) * var(--lg-rim))); }
+.slider .fill, .progress .bar { background: linear-gradient(180deg, color-mix(in oklab, var(--accent) 78%, white), var(--accent)); box-shadow: inset 0 1px 0 rgb(255 255 255 / .35); }
+.toggle { box-shadow: inset 0 1px 2.5px rgb(var(--lg-shade) / calc(.18 * var(--lg-dark))), 0 1px 0 rgb(255 255 255 / calc(.5 * var(--lg-light) * var(--lg-rim))); transition: background var(--lg-t) var(--ease); }
+.toggle[aria-checked='true'] { background: linear-gradient(180deg, color-mix(in oklab, var(--accent) 88%, black), var(--accent)); }
+.menu-item { transition: background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease); border-radius: calc(9px * var(--lg-round)); }
+
+/* Cards that can be opened answer to the pointer: a slight lift and a longer shadow, back to rest on leaving. */
+.tool-card, .recent, .series-card { transition: transform var(--lg-t) var(--lg-ease), box-shadow var(--lg-t) var(--ease); }
+.tool-card:hover { transform: translateY(var(--lg-lift, -1px)); }
+
+/* ---- when the glass is not to be drawn as glass ---- */
+/* Reduced transparency, chosen in the settings or reached because drawing was slow: solid panels, no filter of any kind behind them,
+   no sheen that follows the pointer. The shading that gives a panel its edge stays. (Written to outrank the surface recipe above.) */
+[data-transparency='reduced'] .glass.glass { background: var(--solid); -webkit-backdrop-filter: none; backdrop-filter: none; }
+[data-transparency='reduced'] .ph-grid .glass.glass { background: var(--solid); }
+[data-transparency='reduced'] .btn, [data-transparency='reduced'] .select, [data-transparency='reduced'] .text-input, [data-transparency='reduced'] .seg { -webkit-backdrop-filter: none; backdrop-filter: none; }
+[data-transparency='reduced'] .glass::after { display: none; }
+[data-transparency='reduced'] .btn:not(.primary):not(.ghost):not(.on) { background: var(--solid); }
+/* lists of many like things are content: no optics, no rim colour */
+.ph-grid .glass::after, .strip-card .strip-item::after { display: none; }
+.ph-grid .glass { box-shadow: inset 0 0 0 .5px rgb(255 255 255 / calc(.14 * var(--lg-rim))), 0 1px 2px rgb(var(--lg-shade) / calc(.05 * var(--lg-dark))), 0 6px 16px -10px rgb(var(--lg-shade) / calc(.2 * var(--lg-dark))); }
+
+/* ---- the material laboratory ---- */
+.lab { position: absolute; inset: 0; padding: calc(var(--top) + 18px) 18px 18px; display: grid; grid-template-columns: minmax(0, 1fr) 372px; gap: 16px; }
+.lab-stage { position: relative; border-radius: 22px; overflow: hidden; background: #fff; box-shadow: inset 0 0 0 1px var(--hair); isolation: auto; }
+.lab-back { position: absolute; inset: 0; background-size: cover; background-position: center; }
+.lab-back.grid { background-color: #fff; background-image: linear-gradient(#10131a 0 0), linear-gradient(#10131a 0 0), repeating-linear-gradient(90deg, #10131a 0 2px, transparent 2px 40px), repeating-linear-gradient(0deg, #10131a 0 2px, transparent 2px 40px); background-size: 0 0, 0 0, auto, auto; }
+.lab-back.dark { background: radial-gradient(60% 70% at 30% 20%, #2b3a67, #0c0f1a 70%); } .lab-back.bright { background: radial-gradient(70% 80% at 70% 20%, #fff, #dfe6f1 70%); }
+.lab-back.moving { background-image: repeating-linear-gradient(115deg, #0f2a5c 0 24px, #f4c95d 24px 48px, #e85d75 48px 72px, #f7f7f2 72px 96px); background-size: 400% 400%; }
+.lab-back.moving.run { animation: lab-drift 14s linear infinite; }
+@keyframes lab-drift { from { background-position: 0 0; } to { background-position: 400px 300px; } }
+.lab-samples { position: absolute; inset: 0; padding: 28px; display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); grid-auto-rows: min-content; gap: 22px; align-content: start; }
+.lab-samples > * { min-width: 0; }
+.lab-panel { grid-column: span 5; height: 230px; padding: 18px 20px; border-radius: var(--r-xl); display: grid; align-content: space-between; }
+.lab-bar { grid-column: span 7; height: 54px; border-radius: calc(18px * var(--lg-round)); display: flex; align-items: center; gap: 10px; padding: 0 12px 0 18px; }
+.lab-lens { width: 132px; height: 132px; border-radius: 50%; display: grid; place-items: center; font-weight: 560; }
+.lab-row { grid-column: span 7; display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+.lab-drag { position: absolute; left: round(44%, 1px); top: round(56%, 1px); width: 250px; height: 150px; border-radius: var(--r-xl); display: grid; place-items: center; text-align: center; padding: 14px; cursor: grab; touch-action: none; font-weight: 550; }
+.lab-drag:active { cursor: grabbing; }
+.lab-side { border-radius: 22px; padding: 16px 16px 18px; display: flex; flex-direction: column; gap: 4px; min-height: 0; overflow: auto; }
+.lab-side h2 { font-size: 17px; margin-bottom: 2px; } .lab-side .field { padding: 5px 0; } .lab-facts { font-size: 12px; color: var(--ink2); font-variant-numeric: tabular-nums; line-height: 1.5; }
+@media (max-width: 1080px) { .lab { grid-template-columns: 1fr; overflow: auto; } .lab-stage { min-height: 620px; } }

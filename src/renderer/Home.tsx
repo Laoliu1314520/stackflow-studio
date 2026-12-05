@@ -22,7 +22,7 @@ function ModeCard({ mode }: { mode: Mode }) {
       onDrop={async (e) => { e.preventDefault(); e.stopPropagation(); setDrop(false); const paths = [...e.dataTransfer.files].map((f) => sf.pathOf(f)).filter(Boolean); if (paths.length) await start(await sf.expandPaths(paths)); }}>
       <img src={mine?.thumb ? mediaUrl(mine.thumb) : ART[mode]} alt="" draggable={false} onError={(e) => { e.currentTarget.src = ART[mode]; }} />
       {mine && <span className="pill yours" style={{ background: 'rgba(16,18,22,.55)', color: '#fff' }}>From your project {mine.name}</span>}
-      <GlassCard className="mode-plate">
+      <GlassCard className="mode-plate" data-lg-over="dark">
         <h2>{MODES[mode].title}</h2><p>{MODES[mode].blurb}</p>
         <LiquidGlassButton variant="primary" onClick={() => start()}>Start {MODES[mode].title}</LiquidGlassButton>
       </GlassCard>

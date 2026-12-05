@@ -1,6 +1,44 @@
-# StackFlow Studio 1.5.0 — Release notes
+# StackFlow Studio 2.0.0 — Release notes
 
-Version 1.5.0, built 5 December 2026. Projects from 1.4, 1.3, 1.2, 1.1 and 0.1.0 open in 1.5.0.
+Version 2.0.0, built 5 December 2026. Projects from 1.5, 1.4, 1.3, 1.2, 1.1 and 0.1.0 open in 2.0.0. Nothing was removed: every workspace, tool, setting and shortcut of 1.5.0 is still there and works as before.
+
+## Liquid Glass: the interface bends what is behind it
+
+Until now the panels of the program were blurred glass: they softened the backdrop and nothing more. In 2.0 every bar, panel, card, button, menu and dialog is a piece of glass with a curved edge that **refracts** the backdrop.
+
+- **Real refraction, from the shape of each surface.** For every surface the program works out, from its size, its corner radius and the width of its curved edge, how a ray of light is bent on its way through (Snell's law, glass of refractive index 1.5 by default), and from that where every point of the surface takes its picture from. The shift is largest at the very rim, falls away across the bezel and is nothing in the middle; the body is very slightly enlarged. This is applied to the live backdrop by the browser engine inside the program, so whatever scrolls or moves behind the glass is bent as it moves. It is not a blur and not a picture of a distortion.
+- **Colour at the edge.** Red, green and blue are bent by slightly different amounts, as in real glass. The result is a fringe of at most about a pixel at the rim.
+- **Light.** A rim that is brightest on the side the light comes from, shading that gives the slab its thickness, a sheen that leans towards the pointer, a soft shadow underneath.
+- **Three weights of one material**: thin for buttons and fields, medium for bars and cards, thick for dialogs and side panels (the most frost, so that text stays readable over anything).
+- **It reads the room where it can.** Over a photograph in the viewer the panels become dark glass with light text or light glass with dark text, from the brightness of the photograph; the plates on the start page are dark glass over their artwork.
+- **Motion.** A control lifts slightly under the pointer and a ripple runs once through its refraction; pressed, it is squeezed by two to four per cent and bends the backdrop harder while held; released, it springs back. A surface that changes size keeps its optics while it moves. At rest nothing moves at all.
+
+## Yours to set: Settings > Glass
+
+- **Material**: Cinematic (the default), Clear, Crystal, Frosted, and Custom as soon as a slider is moved.
+- **Eight sliders**: Light, Refraction, Depth, Dispersion, Frost, Splay, Transparency, Roundness.
+- **Rendering quality**: Automatic, Ultra, High, Balanced, Performance, Compatibility. What each level draws is in the user guide.
+- **The material laboratory**: the glass over a grid, a photograph and a moving pattern, with seventeen properties on sliders (the eight above and bezel width, magnification, ambient shadow, specular, spring stiffness, animation, refractive index, light direction, surface tint), a slab to drag about, and a switch that takes the refraction away so that you can see what it does.
+
+## Slower computers
+
+- On **Automatic** the glass starts at High. The program measures how fast the window is drawn, now also *while something is being scrolled*, which is when glass costs most. Two slow measurements in a row (fewer than about 30 pictures a second) take it one level down, with a note; below Performance the glass is replaced by plain panels for the session.
+- A computer with **no graphics chip** gets plain panels from the start, as before.
+- **Reduce transparency** gives solid panels with no filter of any kind.
+- The cards in long lists of photographs never refract. They are content, and there can be hundreds.
+
+## How it was checked
+
+A new suite, `tests/e2e/glass.mjs`, runs the real program and measures screenshots: where grid lines appear under the glass, how far apart the colours lie, whether words moved, whether anything changes while nothing happens. The figures of the run for this release are in the test report. In short: a grid line 12 pixels inside the edge of a test slab is seen 3.33 pixels from its true place (the optical model says 3.11), a line in the middle 0.00 pixels from it; with refraction switched off the line near the edge is back to within 0.01 pixels and the body is as soft as before; red and blue lie 0.58 pixels apart at the edge and 0.00 in the middle; words on the glass are the same pixels with refraction on and off; two pictures of the idle window a second and a half apart are identical.
+
+## What has not been tested
+
+- **Nothing in this version has been run on a computer with a graphics chip**, and that is where the glass is meant to be seen. Both test machines draw in software. On them the full glass is slow when the whole backdrop moves under it (with the whole backdrop of the laboratory moving under nine refracting surfaces, a picture every 0.85 seconds at High against every 0.68 seconds with plain blurred panels, on a two-core machine without a graphics chip); what the frame rate is on a graphics chip was not measured, and no claim about it is made. The automatic step-down is there for the case that it is too slow.
+- The step-down itself was tested with made-up drawing times and by its effect in the real window. It has not been seen to trigger by itself on a real slow graphics chip.
+- A screen of twice the pixel density was tested on Linux only. Touch screens and Windows scaling of 125% and 150% were not tested.
+- Nothing has been run on your computer or your photographs.
+
+# New in 1.5.0
 
 ## Bugs fixed in the tools
 

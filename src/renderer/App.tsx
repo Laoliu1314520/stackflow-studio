@@ -6,9 +6,12 @@ import { ExportDialog, ReportDialog, SettingsDialog, ShortcutsDialog, PresetDial
 import { Editor, TopBar } from './Editor';
 import { GlassCard, GlassContextMenu, GlassTooltipLayer, LiquidGlassButton, SPRING } from './glass';
 import { Home } from './Home';
-import { drawsSlowly } from '../shared/types';
+import { drawsSlowly, MotionPacing } from '../shared/types';
 import { useApp, type Tool } from './store';
 import { ToolsView } from './Tools';
+import { liquid } from './liquid/engine';
+import { glassOf, MaterialLab } from './liquid/Lab';
+import { QUALITIES, QUALITY_ORDER, type Quality } from '../shared/liquid';
 import { viewerRef } from './Viewer';
 
 function useMedia(q: string): boolean { const [m, setM] = useState(() => matchMedia(q).matches); useEffect(() => { const mq = matchMedia(q); const f = () => setM(mq.matches); mq.addEventListener('change', f); return () => mq.removeEventListener('change', f); }, [q]); return m; }
@@ -52,22 +55,36 @@ export function App() {
     void sf.setChrome(dark);
   }, [dark]);
   useEffect(() => { document.documentElement.dataset.motion = reduce ? 'reduced' : 'full'; }, [reduce]);
-  useEffect(() => { const soft = !sf.forceGlass && /swiftshader|llvmpipe|software|basic render/i.test(s.displayGpu); document.documentElement.dataset.transparency = s.settings.reducedTransparency || soft || s.lite ? 'reduced' : 'full'; }, [s.settings.reducedTransparency, s.displayGpu, s.lite]);
-  // How fast this computer really draws the window is measured, not guessed from the name of its graphics chip: the times between drawn
-  // pictures are taken for about ninety pictures, while the window is visible and in front. Two slow rounds in a row turn the blur behind
-  // the glass off for the session (the costly part of the look), and a note says so. A fast computer is looked at a few more times, because
-  // a long list of photographs can be what makes it slow.
+  const soft = !sf.forceGlass && /swiftshader|llvmpipe|software|basic render/i.test(s.displayGpu); const plain = s.settings.reducedTransparency || soft || s.lite; const glass = glassOf(s.settings);
+  useEffect(() => { document.documentElement.dataset.transparency = plain ? 'reduced' : 'full'; }, [plain]);
+  // The glass. Its material comes from the settings; how fully it is rendered is the level chosen in the settings, or, on Automatic, the
+  // level the drawing speed of this computer has earned (it starts at High and is stepped down only when drawing is measured to be slow).
+  useEffect(() => { liquid.start(); }, []);
+  const level: Quality = plain ? 'compatibility' : glass.quality === 'auto' ? s.glassLevel : glass.quality;
+  useEffect(() => { liquid.configure({ material: glass.material, quality: level, dark }); }, [JSON.stringify(glass.material), level, dark]);
+  // How fast this computer really draws the window is measured, not guessed from the name of its graphics chip. The times between drawn
+  // pictures are taken in two ways: for about ninety pictures at a time while the window is visible and in front, and, more telling,
+  // while something is being scrolled, because the glass bends whatever moves behind it and that is when it costs most. Two slow
+  // measurements in a row of either kind take the glass one rendering level down (High, Balanced, Performance), with a note; below
+  // Performance the glass is replaced by plain panels for the session. A level chosen by hand in the settings is left alone.
   useEffect(() => {
-    if (s.settings.autoLite === false || s.settings.reducedTransparency || s.lite || !s.ready) return; if (!sf.forceGlass && /swiftshader|llvmpipe|software|basic render/i.test(s.displayGpu)) return; /* no graphics chip at all: the blur is off already */ let raf = 0, timer: ReturnType<typeof setTimeout> | undefined, rounds = 0, slow = 0, dead = false;
-    const judge = (gaps: number[]) => { const v = drawsSlowly(gaps); if (v === null) return schedule(4000); rounds++; slow = v ? slow + 1 : 0;
-      if (slow >= 2) { useApp.getState().set({ lite: true }); useApp.getState().toast('info', 'This computer draws the window slowly, so the blur behind the glass was turned off for now. It looks plainer and moves smoothly.', { label: 'Settings', run: () => useApp.getState().set({ modal: 'settings' }) }); return; }
-      if (rounds < 8) schedule(v ? 1200 : 20000); };
+    if (s.settings.autoLite === false || s.settings.reducedTransparency || s.lite || !s.ready || glass.quality !== 'auto') return; if (soft) return; /* no graphics chip at all: the glass is plain already */ let raf = 0, praf = 0, timer: ReturnType<typeof setTimeout> | undefined, rounds = 0, dead = false; const slow = { rest: 0, moving: 0 };
+    const judge = (gaps: number[], kind: 'rest' | 'moving' = 'rest') => { const v = drawsSlowly(gaps); if (v === null) { if (kind === 'rest') schedule(4000); return; } if (kind === 'rest') rounds++; slow[kind] = v ? slow[kind] + 1 : 0;
+      if (slow[kind] >= 2) { // two slow measurements in a row: one level down, and measured again at that level
+        const st = useApp.getState(); const next = QUALITY_ORDER[QUALITY_ORDER.indexOf(st.glassLevel) + 1] ?? 'compatibility'; slow.rest = 0; slow.moving = 0; rounds = 0;
+        if (next === 'compatibility') { st.set({ glassLevel: next, lite: true }); st.toast('info', 'This computer draws the window slowly, so the glass was replaced by plain panels for now. It looks simpler and moves smoothly.', { label: 'Settings', run: () => useApp.getState().set({ modal: 'settings' }) }); return; }
+        st.set({ glassLevel: next }); st.toast('info', `Drawing was slow, so the glass is now rendered at the ${QUALITIES[next].label} level. Settings has the choice.`, { label: 'Settings', run: () => useApp.getState().set({ modal: 'settings' }) }); return schedule(2500); }
+      if (kind === 'rest' && rounds < 8) schedule(v ? 1200 : 20000); };
     const round = () => { const gaps: number[] = []; let last = 0; const t0 = performance.now(); const tick = (t: number) => { if (dead) return; if (document.visibilityState !== 'visible' || !document.hasFocus()) last = 0; else { if (last) gaps.push(t - last); last = t; } if (gaps.length < 90 && performance.now() - t0 < 5000) raf = requestAnimationFrame(tick); else judge(gaps); }; raf = requestAnimationFrame(tick); };
-    const schedule = (ms: number) => { if (!dead) timer = setTimeout(round, ms); };
-    (window as any).__sfPacing = judge; // (the tests hand in drawing times of their own)
-    if (!sf.forceGlass) schedule(2500);
-    return () => { dead = true; cancelAnimationFrame(raf); clearTimeout(timer); delete (window as any).__sfPacing; };
-  }, [s.settings.autoLite, s.settings.reducedTransparency, s.lite, s.ready, s.displayGpu]);
+    // (the tests hand in drawing times of their own, and nothing is measured behind their back)
+    const schedule = (ms: number) => { if (dead || sf.forceGlass) return; clearTimeout(timer); timer = setTimeout(round, ms); };
+    const pace = new MotionPacing(); const ptick = (t: number) => { praf = 0; if (dead || !pace.frame(t)) return; const g = pace.take(); if (g) judge(g, 'moving'); if (!dead) praf = requestAnimationFrame(ptick); };
+    const moved = () => { if (sf.forceGlass || document.visibilityState !== 'visible') return; pace.touch(performance.now()); if (!praf) praf = requestAnimationFrame(ptick); };
+    document.addEventListener('scroll', moved, { capture: true, passive: true }); document.addEventListener('wheel', moved, { capture: true, passive: true });
+    (window as any).__sfPacing = judge;
+    schedule(2500);
+    return () => { dead = true; cancelAnimationFrame(raf); cancelAnimationFrame(praf); clearTimeout(timer); document.removeEventListener('scroll', moved, { capture: true }); document.removeEventListener('wheel', moved, { capture: true }); delete (window as any).__sfPacing; };
+  }, [s.settings.autoLite, s.settings.reducedTransparency, s.lite, s.ready, s.displayGpu, glass.quality]);
   useEffect(() => { const f = (e: BeforeUnloadEvent) => { if (useApp.getState().job?.state === 'running') e.preventDefault(); }; window.addEventListener('beforeunload', f); return () => window.removeEventListener('beforeunload', f); }, []);
   useEffect(() => { document.title = s.project && s.view === 'editor' ? `${s.project.name}${s.dirty ? ' (edited)' : ''} — StackFlow Studio` : 'StackFlow Studio'; }, [s.project?.name, s.dirty, s.view]);
   const editor = s.view === 'editor' && !!s.project;
@@ -75,7 +92,7 @@ export function App() {
     <MotionConfig reducedMotion={reduce ? 'always' : 'never'}>
       <GlassContextMenu>
         <div className={`app ${navigator.userAgent.includes('Windows') ? 'win32' : ''}`} onDragOver={(e) => e.preventDefault()} onDrop={(e) => e.preventDefault()}>
-          <LayoutGroup><AnimatePresence mode="popLayout" initial={false}>{editor ? <Editor key="editor" /> : s.view === 'tools' ? <ToolsView key="tools" /> : <Home key="home" />}</AnimatePresence></LayoutGroup>
+          <LayoutGroup><AnimatePresence mode="popLayout" initial={false}>{editor ? <Editor key="editor" /> : s.view === 'tools' ? <ToolsView key="tools" /> : s.view === 'lab' ? <MaterialLab key="lab" /> : <Home key="home" />}</AnimatePresence></LayoutGroup>
           <TopBar />
           <SettingsDialog /><ExportDialog /><ShortcutsDialog /><ReportDialog /><PresetDialog />
           <AnimatePresence>{s.busy && <motion.div className="busy-dock" key="busy" initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={SPRING.hover}><GlassCard raised className="busy"><span className="spin" />{s.busy}</GlassCard></motion.div>}</AnimatePresence>

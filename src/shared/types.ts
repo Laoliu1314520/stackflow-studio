@@ -274,6 +274,8 @@ export interface Settings {
   reducedTransparency: boolean;
   /** Turn the blur behind the glass off by itself when the window is drawn slowly (absent = yes). */
   autoLite?: boolean;
+  /** The glass: its material, and how fully it is rendered ('auto' = decided from how fast the window is drawn). */
+  glass?: { material: import('./liquid').Material; quality: import('./liquid').Quality | 'auto' };
   experience: Experience;
   threads: number; // 0 = auto
   memoryGb: number; // 0 = auto
@@ -318,4 +320,17 @@ export const defaultSettings = (): StackSettings => ({
  */
 export function drawsSlowly(gaps: number[]): boolean | null {
   const g = gaps.filter((v) => v > 0 && v <= 250).sort((a, b) => a - b); if (g.length < 40) return null; return g[g.length >> 1] > 30;
+}
+/**
+ * Collects the times between drawn pictures while something is moving on screen (a list being scrolled, a wheel turned). That is when
+ * the glass has work to do, because it bends whatever moves behind it, and so that is when slow drawing shows; a window at rest draws
+ * quickly on any computer. `touch` is called for every sign of movement and `frame` for every drawn picture; `frame` answers whether
+ * it wants the next one. Movement in separate bursts is added up, and `take` hands the times over once there are enough to judge.
+ */
+export class MotionPacing {
+  private until = -1; private last = 0; private gaps: number[] = [];
+  constructor(private need = 60, private linger = 160) {}
+  touch(now: number): void { this.until = now + this.linger; }
+  frame(now: number): boolean { if (now > this.until) { this.last = 0; return false; } if (this.last) this.gaps.push(now - this.last); this.last = now; return true; }
+  take(): number[] | null { if (this.gaps.length < this.need) return null; const g = this.gaps; this.gaps = []; return g; }
 }

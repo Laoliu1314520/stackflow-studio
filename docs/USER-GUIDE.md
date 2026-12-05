@@ -1,4 +1,4 @@
-# StackFlow Studio 1.5.0 — User guide
+# StackFlow Studio 2.0.0 — User guide
 
 StackFlow Studio combines many photographs of one scene into a single, better photograph. It has three workspaces:
 
@@ -159,7 +159,8 @@ The histogram shows the picture as displayed. **Crop** (C) trims the picture; **
 
 ## Settings (Ctrl+,)
 
-- **Appearance**: light, dark or system theme; reduced motion; reduced transparency (solid panels instead of glass); and **Lighten the look when drawing is slow** (on by default): the program measures how fast the window is drawn, and below about 30 pictures a second it turns the blur behind the glass off for the session and says so. Switch it off to keep the full look whatever the speed.
+- **Appearance**: light, dark or system theme; reduced motion; reduced transparency (plain solid panels instead of glass); and **Lighten the look when drawing is slow** (on by default): the program measures how fast the window is drawn, and below about 30 pictures a second it renders the glass more simply, one level at a time, and says so each time. Switch it off to keep the full look whatever the speed.
+- **Glass**: the material of the whole interface, its rendering quality and the material laboratory. See *The glass* below.
 - **Processing**: worker threads and memory for stacking. *Automatic* leaves one processor core for the interface (at most 16 worker threads) and uses at most 45% of the installed memory, and never more than most of what is free.
 - **Disk cache**: size of the thumbnail cache, with a button to clear it.
 - **When a stack finishes**: if the window is in the background, the taskbar button flashes and a notification appears. The program never shuts down or suspends the computer.
@@ -312,12 +313,32 @@ Time slice, Action sequence, Super-resolution, HDR merge and Long exposure take 
 
 In a project, Shift-click selects a range of frames, Ctrl-click adds or removes one, and Ctrl+A selects everything the list is showing (choose *Accepted* first to get only those). *Select frames without trails* selects every frame in which no trail was found. *Copy to a folder* copies the selection into a folder named *StackFlow selection* beside the originals; nothing is moved or changed.
 
+## The glass
+
+The bars, panels, buttons, menus and dialogs of the program are drawn as glass that bends what is behind it. Along the edge of every surface the backdrop is pulled inward, as it is at the edge of a real pane, most strongly at the very rim and not at all in the middle; the body shows the backdrop where it is, slightly softened. Red and blue are bent by slightly different amounts, which leaves a thin trace of colour at the edge. The bending is worked out from the shape of each surface (its size, its corners, the width of its curved edge) and applied to whatever is behind it at that moment, so a list scrolling under a bar or a photograph under a panel is bent as it moves. Words and icons are drawn on top of the glass and are never bent or blurred. Nothing moves unless you move something.
+
+*Settings > Glass* has:
+
+- **Material**: *Cinematic* is the look the program is designed around. *Clear* is as transparent as it gets, with hardly any frost. *Crystal* is thicker glass with stronger bending and a little more colour. *Frosted* softens the backdrop most and is the easiest to read on. Moving any slider makes the material *Custom*.
+- **Eight sliders**: *Light* (rim and highlights), *Refraction* (how strongly the edge bends what is behind it), *Depth* (how thick the glass looks, and with it how wide the curved edge is), *Dispersion* (colour separation at the edge), *Frost* (blur of the backdrop in the body), *Splay* (how far in from the edge the bending reaches), *Transparency* and *Roundness* (the corners). Double-click a slider to put it back to the Cinematic value.
+- **Rendering quality**: *Automatic*, or one of five levels.
+  - *Ultra*: red, green and blue bent separately, the rim kept sharper than the body, every control refracts.
+  - *High*: the same without the sharper rim. Automatic starts here.
+  - *Balanced*: bending without colour separation; small controls are lit but do not bend.
+  - *Performance*: the same, on at most eight surfaces at a time (bars, menus and dialogs first).
+  - *Compatibility*: ordinary frosted panels, no bending.
+- **Material laboratory**: the glass on its own page, over a grid, a photograph, a moving pattern, a dark and a bright backdrop. Every property is on a slider there: the eight above, and bezel width, magnification, ambient shadow, specular, spring stiffness, animation, refractive index, light direction and surface tint. A slab of glass can be dragged over the backdrop, and the *Refraction* switch takes the bending away and leaves everything else, which shows what it does. What you set there is the material of the whole program; *Back to Cinematic* undoes it.
+
+Three weights of the same material are used: thin glass for buttons and fields, medium for bars and cards, thick for dialogs and side panels, which carry the most frost so that text on them stays readable over anything. Over a photograph the panels of the viewer take dark glass and light text or light glass and dark text, from how bright the photograph is.
+
+A surface that sits inside another glass surface (a button in a panel) is lit like glass but bends nothing: it would only see its parent, not the page. The cards in long lists of photographs do not bend either, on purpose: they are content, and there can be hundreds of them.
+
 ## Slower computers
 
-- **The look adapts.** If the window is drawn at fewer than about 30 pictures a second (measured, on two measurements in a row), the blur behind the glass is turned off for the session. Everything else stays the same.
-- **Long lists stay light.** In Pick the best, photographs that are not on screen are not drawn, cards do not blur what is behind them, and measurements are applied a few times a second instead of one by one.
+- **The glass adapts.** The program measures how fast the window is really drawn, above all while something is being scrolled, because that is when the glass has work to do. If it is drawn at fewer than about 30 pictures a second on two measurements in a row, the glass goes one rendering level down (High, Balanced, Performance) and a note says so; below Performance it is replaced by plain panels until the program is closed. A level chosen by hand in the settings is left alone. On a computer with no graphics chip at all the panels are plain from the start.
+- **Long lists stay light.** In Pick the best, photographs that are not on screen are not drawn, cards do not bend or blur what is behind them, and measurements are applied a few times a second instead of one by one.
 - **Memory is checked first.** Every picture tool works out how much memory its picture needs and says so before it starts if there is not enough free.
-- Reduced motion (Settings, or the Windows setting) replaces every transition with an instant change.
+- Reduced motion (Settings, or the Windows setting) replaces every transition with an instant change. Reduced transparency replaces the glass by solid panels.
 
 ## How much of the computer it uses
 
