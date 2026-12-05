@@ -1,6 +1,6 @@
-# StackFlow Studio 1.4.1 — Known limitations
+# StackFlow Studio 1.5.0 — Known limitations
 
-This document says plainly what version 1.4.1 does not do, what has not been verified, and how each item of the Phase 2 plan ended up. Nothing listed here as missing is shown as a working control in the application.
+This document says plainly what version 1.5.0 does not do, what has not been verified, and how each item of the Phase 2 plan ended up. Nothing listed here as missing is shown as a working control in the application.
 
 ## Trail detection: what it finds and what it misses
 
@@ -17,12 +17,20 @@ Measured on real photographs with hand-marked streaks (see the test report): 72%
 - **Shoot coach** counts over one shoot. It does not know the crop factor, stabilisation or flash, and treats a deliberate blur like an accident. With fewer than about twenty photographs it usually says nothing.
 - H.264 video encoding depends on the computer; where it is missing the video is WebM (VP9).
 
+## "Every device": what that rests on
+
+- The program was run on **two machines** for this release: a two-core Linux machine that draws in software, and GitHub's Windows Server 2025 machine (4 cores, 16 GB, no graphics chip). It has not been run on a laptop with integrated graphics, a high-resolution or touch screen, or your computer.
+- **The lighter look is decided from drawing speed measured in the window.** The rule is tested with made-up drawing times, and that the look changes is tested in the real window; no real slow graphics chip was at hand to see it trigger by itself.
+- **How smooth long lists are was measured under software drawing** (the figures are in the test report). They compare this version with the last on one machine; they are not frame rates to expect on a graphics chip.
+- Windows on ARM, Windows 10 before version 1809 and 32-bit Windows are not supported.
+
 ## The merging tools (new in 1.4)
 
 - **Super-resolution works from the pictures stored inside raw files**, 8 bits per colour, already demosaiced by the camera. It is not a merge of raw sensor data, does not remove colour moiré as a camera maker's pixel-shift merge does, and saves an 8-bit JPEG, PNG or TIFF.
 - **Super-resolution has not been run on a real hand-held burst from a high-resolution camera.** It is tested on computed frames with known shifts and on frames made from three real pictures (2.6 to 4.1 dB better than one frame enlarged, with eight frames). How much real bursts gain depends on the lens, the noise and how still the scene was; it can be little.
 - **Lining up is shift only.** A camera that turned or tilted between frames is not corrected. Super-resolution leaves such frames out; the other tools use them as they are, or shifted as well as a shift can do.
 - **Super-resolution of 45-megapixel frames needs about 2 GB of free memory** (1.8 GB measured for four frames into a picture of 182 megapixels, 22 seconds on a two-core test machine; version 1.4.0 needed 4.5 GB). Every frame is read twice. The frames of that trial were made by the computer from one picture, not taken with a camera.
+- **Super-resolution and movement** (1.5): where something moved during the burst the first frame is used alone, so that part gains no detail. Movement is looked for on reduced, softened copies: something small and of low contrast can be missed and show faintly more than once; very fine regular patterns (fabric, a fence far away) can be taken for movement and lose their gain.
 - **HDR merge does not remove ghosts.** Things that move between the exposures can appear twice or half-transparent. It produces a finished 8-bit picture, not a 32-bit HDR file, and has no tone-mapping controls.
 - **Long exposure, Remove it** needs each spot to be free in most frames. A person who stands still for most of the series stays.
 - **The full-size last frame of a time-lapse** takes as long again as reading every frame once, and with *Comet* trails it is computed at full size separately from the video, so its tails can differ slightly from the last video frame.

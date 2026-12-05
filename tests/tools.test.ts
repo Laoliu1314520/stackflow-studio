@@ -4,7 +4,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import { coach, cull, deflickerGains, findSeries, groupSimilar, hamming, NOISY, xmpSidecar, type Photo } from '../src/shared/tools';
-import { usageLimits } from '../src/shared/types';
+import { usageLimits, drawsSlowly } from '../src/shared/types';
 import { subjectMasks } from '../src/engine/action';
 import { findFaces } from '../src/engine/faces';
 import { Pool } from '../src/engine/pool';
@@ -183,6 +183,15 @@ describe('kinds of shoot', () => {
     const g = cull(p, { strictness: 0.5, kind: 'general' }); expect(g.map((x) => x.verdict)).toEqual(['keep', 'keep', 'keep', 'keep', 'keep', 'keep']); expect(g[0]).toMatchObject({ set: 'night', groupSize: 6 }); expect(g[0].reason).toContain('night-sky sequence');
     expect(cull(p.slice(0, 2), { strictness: 0.5, kind: 'general' }).filter((x) => x.verdict === 'reject').length).toBe(2);
     expect(cull([photo('oof', { sharp: 1.1 }, 1, { exposure: 20 })], { strictness: 0.5, kind: 'night' })[0]).toMatchObject({ verdict: 'maybe', reason: 'The stars are not sharp: out of focus, or the camera moved' });
+  });
+});
+
+describe('how fast the window is drawn', () => {
+  it('slow means fewer than about 33 pictures a second in the middle of the measurement; pauses do not count, and too few times give no answer', () => {
+    const at = (ms: number, n = 90) => Array.from({ length: n }, (_v, i) => ms + (i % 5) * 0.4);
+    expect(drawsSlowly(at(16.7))).toBe(false); expect(drawsSlowly(at(8.3))).toBe(false); expect(drawsSlowly(at(28))).toBe(false); expect(drawsSlowly(at(34))).toBe(true); expect(drawsSlowly(at(66))).toBe(true);
+    expect(drawsSlowly([...at(16.7, 80), 400, 900, 1200, 300, 2000])).toBe(false); // a file being loaded held the window up five times: still a fast computer
+    expect(drawsSlowly([...at(16.7, 30), ...at(45, 60)])).toBe(true); expect(drawsSlowly(at(45, 39))).toBeNull(); expect(drawsSlowly([])).toBeNull(); expect(drawsSlowly(Array(90).fill(600))).toBeNull(); // (nothing but pauses: the window was hidden)
   });
 });
 

@@ -238,7 +238,7 @@ button.pill { cursor: default; transition: background var(--t-hover); } button.p
 .tool-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 14px; }
 .tool-card { display: grid; gap: 8px; padding: 18px 20px 16px; border-radius: 20px; align-content: start; justify-items: start; }
 .tool-card h3 { font-size: 17px; font-weight: 560; } .tool-card p { color: var(--ink2); font-size: 14px; line-height: 1.45; min-height: 3.6em; }
-.tools .home-inner { gap: 20px; }
+.tools .home-inner { gap: 20px; grid-template-columns: minmax(0, 1fr); } /* a column of definite width, see .tool-body */
 .tool-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; flex-wrap: wrap; }
 .tool-source, .tool-bar, .tool-actions { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 16px 20px; border-radius: 20px; flex-wrap: wrap; }
 .tool-count { font-size: 15px; color: var(--ink2); } .tool-count b { color: var(--ink); font-weight: 600; font-size: 17px; } .tool-count span { color: var(--ink3); }
@@ -265,7 +265,6 @@ button.pill { cursor: default; transition: background var(--t-hover); } button.p
 .lib-list { user-select: none; }
 
 /* ---- 1.3: sharpness meter, compare view, coach, six tool cards ---- */
-.tool-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .ph-meter { position: relative; height: 16px; border-radius: 5px; background: var(--field); overflow: hidden; } .ph-meter i { position: absolute; inset: 0 auto 0 0; background: color-mix(in oklab, var(--accent) 34%, transparent); border-radius: 5px; }
 .ph-meter span { position: relative; font-size: 11px; line-height: 16px; padding: 0 6px; color: var(--ink2); }
 .cmp { position: fixed; inset: 44px 0 0 0; z-index: 60; background: var(--bg); display: grid; grid-template-rows: auto 1fr; }
@@ -281,4 +280,49 @@ button.pill { cursor: default; transition: background var(--t-hover); } button.p
 .coach-facts { display: flex; gap: 28px; flex-wrap: wrap; padding: 16px 20px; border-radius: 20px; } .coach-facts > div { display: grid; gap: 2px; } .coach-facts b { font-size: 16px; font-weight: 560; }
 .coach-card { display: grid; gap: 12px; padding: 18px 20px; border-radius: 20px; }
 .coach-strip { display: grid; grid-template-columns: repeat(8, minmax(0, 110px)); gap: 4px; } .coach-strip .ph-thumb { border-radius: 8px; }
-.tool-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+/* ---- 1.5: detail and movement in the tools ---- */
+.tool-cell { display: grid; } .tool-cell > .tool-card { height: 100%; }
+@media (max-width: 1080px) and (min-width: 721px) { .tool-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* (one column of a definite width: with an automatic column the browser has to work out the natural width of everything in it,
+   every card of a long list included, each time anything is laid out; measured, that made scrolling 300 photographs half as fast) */
+.tool-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; min-width: 0; }
+/* photographs appear when they have loaded, not as they load */
+img.fade { opacity: 0; transition: opacity 280ms var(--ease); } img.fade.in { opacity: 1; }
+/* Many cards at once. A card that is not on screen is not drawn at all, and cards in a grid do not blur what is behind them: with
+   several hundred photographs both decide whether scrolling is smooth on an ordinary graphics chip. */
+.ph-card { content-visibility: auto; contain-intrinsic-size: auto 320px; animation: rise 260ms var(--ease) both; }
+.ph-grid .glass, .strip-card .strip-item { -webkit-backdrop-filter: none; backdrop-filter: none; }
+.ph-grid .glass { background: color-mix(in oklab, var(--solid) 82%, transparent); }
+@keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.ph-card .pill { transition: background var(--t-hover) var(--ease), color var(--t-hover) var(--ease), box-shadow var(--t-hover) var(--ease); }
+.ph-meter i { transition: width 420ms var(--ease); }
+/* the result stage: pictures lie on top of each other and cross-fade */
+.tl-stage.stack { position: relative; display: block; } .tl-stage.stack img { position: absolute; inset: 0; object-fit: contain; }
+.stage-veil { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(100deg, transparent 35%, rgba(255, 255, 255, .09) 50%, transparent 65%); background-size: 240% 100%; animation: sweep 1.8s linear infinite; }
+@keyframes sweep { from { background-position: 120% 0; } to { background-position: -120% 0; } }
+.peek { position: absolute; left: 12px; bottom: 12px; height: 30px; min-width: 248px; text-align: center; padding: 0 12px; border-radius: 15px; border: 0; font: inherit; font-size: 12.5px; font-weight: 540; color: #fff; background: rgba(18, 20, 26, .62); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .16);
+  cursor: default; user-select: none; touch-action: none; transition: background var(--t-hover) var(--ease), transform var(--t-hover) var(--ease); }
+.peek:hover { background: rgba(18, 20, 26, .78); } .peek[aria-pressed='true'] { background: var(--accent); transform: scale(.97); } .peek:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* what was made, as a list of facts */
+.details { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0 24px; margin: 12px 0 0; }
+.details > div { display: grid; grid-template-columns: 118px minmax(0, 1fr); gap: 10px; padding: 7px 0; border-top: 1px solid var(--hair); font-size: 13.5px; line-height: 1.4; }
+.details dt { color: var(--ink3); } .details dd { margin: 0; color: var(--ink); }
+/* the frames, each with what became of it */
+.strip-card { padding: 14px 16px 12px; border-radius: 20px; display: grid; gap: 10px; }
+.strip-head { display: flex; align-items: baseline; gap: 12px; } .strip-head b { font-weight: 560; }
+.scroll-x { overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
+.strip { display: flex; gap: 10px; padding: 2px 2px 8px; }
+.strip-item { flex: 0 0 132px; display: grid; gap: 3px; align-content: start; content-visibility: auto; contain-intrinsic-size: 132px 150px; }
+.strip-thumb { position: relative; aspect-ratio: 3 / 2; border-radius: 10px; overflow: hidden; background: var(--bg2); box-shadow: inset 0 0 0 1px var(--hair); transition: box-shadow var(--t-panel) var(--ease), opacity var(--t-panel) var(--ease), filter var(--t-panel) var(--ease); }
+.strip-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.strip-no { position: absolute; left: 5px; top: 5px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; display: grid; place-items: center; font-size: 11px; font-weight: 600; color: #fff; background: rgba(18, 20, 26, .6); }
+.strip-name { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .strip-meta { font-size: 11.5px; color: var(--ink3); }
+.strip-note { font-size: 11.5px; line-height: 1.3; padding: 3px 7px; border-radius: 7px; justify-self: start; background: var(--field); color: var(--ink2); }
+.strip-note.used { background: color-mix(in oklab, var(--good, #2f9e6a) 16%, transparent); color: color-mix(in oklab, var(--good, #2f9e6a) 78%, var(--ink)); }
+.strip-note.ref { background: color-mix(in oklab, var(--accent) 16%, transparent); color: color-mix(in oklab, var(--accent) 80%, var(--ink)); }
+.strip-item.out .strip-thumb { opacity: .5; filter: saturate(.5); } .strip-item.ref .strip-thumb { box-shadow: inset 0 0 0 2px var(--accent); }
+.strip-more { flex: 0 0 auto; align-self: center; padding: 0 10px; }
+/* cards of a list arrive one after the other; results and progress rise into place */
+.series-card, .coach-card { animation: rise 300ms var(--ease) both; }
+.series-card:nth-child(2), .coach-card:nth-child(2) { animation-delay: 40ms; } .series-card:nth-child(3), .coach-card:nth-child(3) { animation-delay: 80ms; } .series-card:nth-child(4), .coach-card:nth-child(4) { animation-delay: 120ms; } .series-card:nth-child(n + 5), .coach-card:nth-child(n + 5) { animation-delay: 160ms; }
+[data-testid='tl-result'], [data-testid='tool-progress'], [data-testid='tl-progress'], .tool-bar, .tool-source { animation: rise 240ms var(--ease) both; }

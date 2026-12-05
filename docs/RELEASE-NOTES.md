@@ -1,8 +1,44 @@
-# StackFlow Studio 1.4.1 — Release notes
+# StackFlow Studio 1.5.0 — Release notes
 
-Version 1.4.1, built 5 December 2026. Projects from 1.3, 1.2, 1.1 and 0.1.0 open in 1.4.1.
+Version 1.5.0, built 5 December 2026. Projects from 1.4, 1.3, 1.2, 1.1 and 0.1.0 open in 1.5.0.
 
-## 1.4.1: the picture tools need far less memory
+## Bugs fixed in the tools
+
+Every picture tool was run on seventeen kinds of awkward input: very small, odd-sized, grey, transparent, turned, very wide, all-black, all-white and 16-bit frames; frames of different sizes; a damaged, an empty and a missing file; one and two frames; a cancel at three moments; a second picture started during the first. What that turned up, and what a read through the tools' own logic turned up, is fixed:
+
+- **A failed or cancelled picture could replace a good one.** A tool wrote straight into the file you named. If it failed half-way, or you pressed Cancel during the final save, a picture you had saved earlier under that name was gone or broken, and Cancel could still leave a file. Pictures are now written under a temporary name and put in place only when finished. **Cancel means no file.**
+- **A picture kept going after you had moved on.** Choosing other photographs, clearing the list or changing the tool while a picture was being made left its progress bar, and later its result, showing in the wrong place. The picture is now stopped.
+- **Cancel did nothing during the last step of a time-lapse** (the full-size last frame). It now stops that step; the video, already saved, stays.
+- **Messages did not say which file.** "Input file contains unsupported image format" is now "*IMG_0042.jpg could not be read: it is damaged, empty, or not a picture this program can open*"; a missing file and a frame of a different size are named too.
+- **Super-resolution: something that moved was laid over itself.** A person or a branch that moved during the burst appeared several times, faintly. Where the frames disagree, the first frame is now used alone.
+- **Narrow windows:** the nine tool cards stayed three across. They now go to two, then one.
+- **The compare button** on a result (new in this version) shrank when held, so the pointer could slip off it; found by its own test and fixed before release.
+
+## Smoother on slower computers
+
+- **The look adapts to the computer.** The program measures how fast the window is really drawn. Below about 30 pictures a second, on two measurements in a row, it turns the blur behind the glass off for the session and says so. *Settings > Appearance > Lighten the look when drawing is slow* switches this off.
+- **Pick the best with many photographs.** With 400 photographs on the two-core test machine (software drawing): while they were being measured, the window drew 241 pictures instead of 74 (a new picture every 100 ms in the middle, before every 267 ms; longest pause 0.8 s, before 1.3 s). Scrolling the finished list: a picture every 133 ms in the middle, before every 233 ms. Three causes: the whole list was redrawn for every photograph measured; every card was drawn whether on screen or not; and the page laid itself out in a way that grew with the length of the list.
+- **Every picture tool checks memory first** and says so if a picture needs more than is free, instead of failing half-way.
+
+These figures compare two versions on one machine without a graphics chip. They are not what to expect on yours.
+
+## More detail
+
+- **What became of every frame.** Under the picture, the frames are listed in the order they were taken, with shutter time. After the picture is made each one says: *the reference*, *moved back 3.2 px*, *left out: did not line up*, *34% of the blend*, *band 7*, *subject placed*, *2.1% left out*.
+- **Details of the result:** size and megapixels, file and size, frames used, how far frames were moved, how much of a super-resolution picture is real detail, where something moved, and the time taken. The time-lapse result has the same list.
+- **Hold to compare with the first frame**, on every result.
+
+## Smooth transitions
+
+Pages, tools and results now change with a short movement instead of a jump: the tool and its title cross-fade when you switch; the result picture fades in over the first frame; progress, result and details rise into place one after the other; cards of a list arrive in sequence; photographs fade in when they have loaded; the start-page tools arrive row by row. *Reduced motion* (Settings, or the Windows setting) turns all of it into instant changes.
+
+## What has not been tested
+
+Nothing in this version has been run on your computer, on a computer with a real graphics chip, or on your photographs. "Every device" rests on two test machines (see the known limitations). The automatic lighter look has been tested with made-up drawing times, not seen to trigger on a real slow graphics chip.
+
+# New in 1.4.1
+
+## The picture tools need far less memory
 
 Found by running the new tools on 45-megapixel frames right after 1.4.0 was published:
 

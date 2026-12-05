@@ -21,7 +21,7 @@ import { Pool, type PoolApi } from './pool';
 import { applyStroke } from './retouch';
 import type { AnalyzeResult, DecodeResult, PhotoResult, ScanProxy } from './tasks';
 import { subjectMasks } from './action';
-import { estimateShift, partsBetter, prepLuma, shiftRgb8 } from './shift';
+import { estimateShift, partsBetter, prepLuma, shiftRgb8, soften8 } from './shift';
 
 export interface EngineOptions { cacheDir: string; workerFile?: string; threads?: number; memoryGb?: number; usage?: Usage; emit: (event: string, data: any, transfer?: ArrayBuffer[]) => void }
 export interface StackRequest { jobId: string; mode: Mode; frames: (Pick<Frame, 'id' | 'path' | 'name' | 'kind' | 'flag' | 'masks' | 'detections'> & Partial<Pick<Frame, 'scanKey' | 'meta'>>)[]; settings: StackSettings; referenceId?: string;
@@ -198,20 +198,23 @@ export class Engine {
    * Time slice: one picture made of bands, each taken from a later frame of a sequence, so that the picture runs through time from one
    * edge to the other. `slices` bands, spread evenly over the frames; the frames must all have the same size.
    */
-  async timeSlice(req: { paths: string[]; slices: number; direction: 'right' | 'left' | 'down' | 'up'; out: string }): Promise<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; slices: number }> {
-    const gen = ++this.makeGen; this.pool.abort('make', 'Cancelled'); const pool = this.pool.scope('make'); const alive = () => gen === this.makeGen; const n = req.paths.length; if (n < 2) throw new Error('A time slice needs at least two frames');
+  async timeSlice(req: { paths: string[]; slices: number; direction: 'right' | 'left' | 'down' | 'up'; out: string }): Promise<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; slices: number; /** which frame each band came from, in the order of the bands across the picture */ picked?: number[]; seconds?: number }> {
+    const t0 = Date.now(); const gen = ++this.makeGen; this.pool.abort('make', 'Cancelled'); const stop = this.newStop(); const pool = this.pool.scope('make'); const alive = () => gen === this.makeGen; const n = req.paths.length; if (n < 2) throw new Error('A time slice needs at least two frames');
     const S = Math.max(2, Math.min(n, Math.round(req.slices))); const raw = (p: string) => ({ raw: kindOf(p) === 'raw' });
     try {
-      const { w, h } = await pool.run<{ w: number; h: number }>('psize', { path: req.paths[0] }, raw(req.paths[0])); const out = new Uint8Array(new SharedArrayBuffer(w * h * 3)); const along = req.direction === 'right' || req.direction === 'left' ? w : h; let done = 0;
-      const one = async (i: number) => { const k = req.direction === 'left' || req.direction === 'up' ? S - 1 - i : i; const a = Math.round((along * k) / S), b = Math.round((along * (k + 1)) / S); const path = req.paths[Math.round((i * (n - 1)) / (S - 1))];
+      const { w, h } = await pool.run<{ w: number; h: number }>('psize', { path: req.paths[0] }, raw(req.paths[0])); this.room(w * h * 6 + 200 * 2 ** 20, 'A picture this large'); const out = new Uint8Array(new SharedArrayBuffer(w * h * 3)); const along = req.direction === 'right' || req.direction === 'left' ? w : h; let done = 0; const picked: number[] = new Array(S).fill(0);
+      const one = async (i: number) => { const k = req.direction === 'left' || req.direction === 'up' ? S - 1 - i : i; const a = Math.round((along * k) / S), b = Math.round((along * (k + 1)) / S); const src = Math.round((i * (n - 1)) / (S - 1)); const path = req.paths[src]; picked[k] = src;
         await pool.run('sliceBand', { path, out, w, h, x0: along === w ? a : 0, x1: along === w ? b : w, y0: along === w ? 0 : a, y1: along === w ? h : b }, raw(path)); if (alive()) this.emit('makeProgress', { done: ++done, total: S + 1, label: `Slice ${done} of ${S}` }); };
       let next = 0; const wide = Math.max(1, Math.min(this.pool.rawSlots, 3, S)); await Promise.all(Array.from({ length: wide }, async () => { while (alive() && next < S) await one(next++); }));
       if (!alive()) return { state: 'cancelled', width: w, height: h, bytes: 0, slices: S };
-      const bytes = await pool.run<number>('saveRgb', { data: out, w, h, out: req.out }); return { state: 'done', width: w, height: h, bytes, slices: S };
+      const bytes = await pool.run<number>('saveRgb', { stop, data: out, w, h, out: req.out }); if (bytes < 0) return { state: 'cancelled', width: w, height: h, bytes: 0, slices: S }; return { state: 'done', width: w, height: h, bytes, slices: S, picked, seconds: (Date.now() - t0) / 1000 };
     } catch (e: any) { if (!alive() || /Cancelled/.test(String(e?.message))) return { state: 'cancelled', width: 0, height: 0, bytes: 0, slices: S }; throw e; }
   }
   private makeGen = 0;
-  cancelMake(): void { this.makeGen++; this.pool.abort('make', 'Cancelled'); }
+  /** Stops the picture being made. A save that is already under way is told not to put its file in place, so "cancelled" means no file. */
+  cancelMake(): void { this.makeGen++; Atomics.store(this.makeStop, 0, 1); this.pool.abort('make', 'Cancelled'); }
+  private makeStop = new Int32Array(new SharedArrayBuffer(4));
+  private newStop(): Int32Array { Atomics.store(this.makeStop, 0, 1); return (this.makeStop = new Int32Array(new SharedArrayBuffer(4))); }
 
   /**
    * Action sequence: the frames of a burst taken from one spot become one picture in which the moving subject appears once per frame.
@@ -219,15 +222,16 @@ export class Engine {
    * in that frame. Frames whose subject would cover one already placed are left out. The first frame is the base, at full size; the
    * subject of every other chosen frame is blended in with a soft edge.
    */
-  async actionSequence(req: { paths: string[]; out: string; overlap?: number }): Promise<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; used: number; of: number; moved: number }> {
-    const gen = ++this.makeGen; this.pool.abort('make', 'Cancelled'); const pool = this.pool.scope('make'); const alive = () => gen === this.makeGen; const n = req.paths.length; if (n < 3) throw new Error('An action sequence needs at least three frames');
+  async actionSequence(req: { paths: string[]; out: string; overlap?: number }): Promise<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; used: number; of: number; moved: number; frames?: { dx: number; dy: number; found: boolean; placed: boolean }[]; seconds?: number }> {
+    const t0 = Date.now(); const gen = ++this.makeGen; this.pool.abort('make', 'Cancelled'); const stop = this.newStop(); const pool = this.pool.scope('make'); const alive = () => gen === this.makeGen; const n = req.paths.length; if (n < 3) throw new Error('An action sequence needs at least three frames');
     const raw = (p: string) => ({ raw: kindOf(p) === 'raw' }); const none = { state: 'cancelled' as const, width: 0, height: 0, bytes: 0, used: 0, of: n, moved: 0 };
     try {
       const L = await this.lineUp(pool, req.paths, 0, alive, 2 * n + 1); if (!L) return none; const { w, h, sw, sh } = L; const scale = w / sw; const sx = L.shifts.map((s) => Math.round(s.dx)), sy = L.shifts.map((s) => Math.round(s.dy)); // hand-held: shifted back by whole pixels
-      const small = L.small.map((s, k) => shiftRgb8(s, sw, sh, sx[k] / scale, sy[k] / scale)); const { masks, chosen, moved } = subjectMasks(small, sw, sh, req.overlap ?? 0.15); if (!alive()) return none;
-      const out = new Uint8Array(new SharedArrayBuffer(w * h * 3));
+      const small = L.small.map((s, k) => shiftRgb8(s, sw, sh, sx[k] / scale, sy[k] / scale)); const { masks, chosen, moved, areas } = subjectMasks(small, sw, sh, req.overlap ?? 0.15); if (!alive()) return none;
+      this.room(w * h * 6 + 200 * 2 ** 20, 'A picture this large'); const out = new Uint8Array(new SharedArrayBuffer(w * h * 3));
       for (let c = 0; c < chosen.length; c++) { const k = chosen[c]; await pool.run('pasteFrame', { path: req.paths[k], out, w, h, mask: c === 0 ? null : masks[k], mw: sw, mh: sh, sx: sx[k], sy: sy[k] }, raw(req.paths[k])); if (!alive()) return none; this.emit('makeProgress', { done: n + c + 1, total: n + chosen.length + 1, label: `Placing the subject from frame ${k + 1}` }); }
-      const bytes = await pool.run<number>('saveRgb', { data: out, w, h, out: req.out }); return { state: 'done', width: w, height: h, bytes, used: chosen.length, of: n, moved };
+      const bytes = await pool.run<number>('saveRgb', { stop, data: out, w, h, out: req.out }); if (bytes < 0) return none;
+      return { state: 'done', width: w, height: h, bytes, used: chosen.length, of: n, moved, frames: L.shifts.map((v, k) => ({ dx: sx[k], dy: sy[k], found: areas[k] > 0, placed: chosen.includes(k) })), seconds: (Date.now() - t0) / 1000 };
     } catch (e: any) { if (!alive() || /Cancelled/.test(String(e?.message))) return none; throw e; }
   }
   /**
@@ -278,17 +282,24 @@ export class Engine {
    * the places that stay empty. Frames that do not line up to within a third of a pixel everywhere (the camera turned, or something in
    * the scene moved) are left out.
    */
-  async superRes(req: { paths: string[]; out: string }): Promise<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; used: number; of: number; skipped: number; filled: number; shifts: number[][] }> {
-    const gen = ++this.makeGen; this.pool.abort('make', 'Cancelled'); const pool = this.pool.scope('make'); const alive = () => gen === this.makeGen; const n = req.paths.length; if (n < 2) throw new Error('Super-resolution needs at least two frames'); if (n > 64) throw new Error('Super-resolution takes at most 64 frames');
+  async superRes(req: { paths: string[]; out: string }): Promise<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; used: number; of: number; skipped: number; filled: number; shifts: number[][]; frames?: { dx: number; dy: number; used: boolean }[]; /** the share of the picture in which something moved between the frames; there the first frame is used alone */ ghost?: number; seconds?: number }> {
+    const t0 = Date.now(); const gen = ++this.makeGen; this.pool.abort('make', 'Cancelled'); const stop = this.newStop(); const pool = this.pool.scope('make'); const alive = () => gen === this.makeGen; const n = req.paths.length; if (n < 2) throw new Error('Super-resolution needs at least two frames'); if (n > 64) throw new Error('Super-resolution takes at most 64 frames');
     const none = { state: 'cancelled' as const, width: 0, height: 0, bytes: 0, used: 0, of: n, skipped: 0, filled: 0, shifts: [] as number[][] }; const raw = (p: string) => ({ raw: kindOf(p) === 'raw' });
     try {
       const L = await this.lineUp(pool, req.paths, 0, alive, 2 * n + 1); if (!L) return none; const { w, h } = L; const W = 2 * w, H = 2 * h; this.room(W * H * 7 + w * h * 6 + 300 * 2 ** 20, 'A picture this large'); // sums and weights of the fine grid, a frame being read, and the band being sharpened
       const sum = new Uint16Array(new SharedArrayBuffer(W * H * 6)), cnt = new Uint8Array(new SharedArrayBuffer(W * H));
+      // Something that moved between the frames (a person, a leaf, a car) would be laid over itself in several places. Where a frame differs
+      // from what most frames show, or where the first frame does, that frame's pixels are not placed: the first frame alone decides there.
+      const ok = L.shifts.map((v, k) => k === 0 || v.spread <= 0.35); const lined = L.shifts.map((v, k) => (ok[k] ? k : -1)).filter((k) => k >= 0); const { sw, sh } = L; const scale = w / sw; let masks: (Float32Array | null)[] = L.shifts.map(() => null), ghost = 0;
+      if (lined.length >= 3) { const m = subjectMasks(lined.map((k) => soften8(shiftRgb8(L.small[k], sw, sh, L.shifts[k].dx / scale, L.shifts[k].dy / scale), sw, sh)), sw, sh, 1, 0.6); /* softened first, and with an allowance along the scene's own edges: the false patterns of very fine detail must not count as movement, they are the detail this merge is after */ const first = m.masks[0]; ghost = Math.max(...m.areas);
+        if (ghost > 0) lined.forEach((k, j) => { if (j === 0) return; const both = new Float32Array(first.length); const mine = m.masks[j]; for (let i = 0; i < both.length; i++) both[i] = mine[i] > first[i] ? mine[i] : first[i]; masks[k] = both; }); }
+      if (!alive()) return none;
       let used = 1, skipped = 0;
-      for (let k = 0; k < n; k++) { const s = L.shifts[k]; if (k > 0 && s.spread > 0.35) { skipped++; } else { await pool.run('srSplat', { path: req.paths[k], sum, cnt, w, h, dx: s.dx, dy: s.dy }, raw(req.paths[k])); if (k > 0) used++; } if (!alive()) return none; this.emit('makeProgress', { done: n + k + 1, total: 2 * n + 1, label: `Placing frame ${k + 1} of ${n}` }); }
+      for (let k = 0; k < n; k++) { const s = L.shifts[k]; if (!ok[k]) { skipped++; } else { await pool.run('srSplat', { path: req.paths[k], sum, cnt, w, h, dx: s.dx, dy: s.dy, mask: masks[k], mw: sw, mh: sh }, raw(req.paths[k])); if (k > 0) used++; } if (!alive()) return none; this.emit('makeProgress', { done: n + k + 1, total: 2 * n + 1, label: `Placing frame ${k + 1} of ${n}` }); }
       const empty = await pool.run<number>('srBase', { path: req.paths[0], sum, cnt, w, h }, raw(req.paths[0])); if (!alive()) return none; const filled = 1 - empty / (W * H); // what no frame reached comes from the first frame, enlarged
       this.emit('makeProgress', { done: 2 * n, total: 2 * n + 1, label: 'Sharpening and saving the picture' });
-      const bytes = await pool.run<number>('srFinish', { sum, cnt, W, H, out: req.out }); return { state: 'done', width: W, height: H, bytes, used, of: n, skipped, filled, shifts: L.shifts.map((s) => [Math.round(s.dx * 100) / 100, Math.round(s.dy * 100) / 100, Math.round(s.spread * 100) / 100]) };
+      const bytes = await pool.run<number>('srFinish', { stop, sum, cnt, W, H, out: req.out }); if (bytes < 0) return none; const r2 = (v: number) => Math.round(v * 100) / 100;
+      return { state: 'done', width: W, height: H, bytes, used, of: n, skipped, filled, shifts: L.shifts.map((s) => [r2(s.dx), r2(s.dy), r2(s.spread)]), frames: L.shifts.map((v, k) => ({ dx: r2(v.dx), dy: r2(v.dy), used: ok[k] })), ghost, seconds: (Date.now() - t0) / 1000 };
     } catch (e: any) { if (!alive() || /Cancelled/.test(String(e?.message))) return none; throw e; }
   }
 
@@ -297,8 +308,8 @@ export class Engine {
    * on reduced copies (band by band, so that no joins show); the fine detail of each exposure is then carried over at full size. The
    * exposures are lined up by whole pixels first (shift only).
    */
-  async hdrMerge(req: { paths: string[]; out: string }): Promise<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; used: number; moved: number }> {
-    const gen = ++this.makeGen; this.pool.abort('make', 'Cancelled'); const pool = this.pool.scope('make'); const alive = () => gen === this.makeGen; const n = req.paths.length; if (n < 2) throw new Error('An HDR merge needs at least two exposures'); if (n > 12) throw new Error('An HDR merge takes at most 12 exposures');
+  async hdrMerge(req: { paths: string[]; out: string }): Promise<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; used: number; moved: number; frames?: { dx: number; dy: number; reference: boolean; /** how much of the picture's blend comes from this exposure, 0 to 1 */ share: number }[]; seconds?: number }> {
+    const t0 = Date.now(); const gen = ++this.makeGen; this.pool.abort('make', 'Cancelled'); const stop = this.newStop(); const pool = this.pool.scope('make'); const alive = () => gen === this.makeGen; const n = req.paths.length; if (n < 2) throw new Error('An HDR merge needs at least two exposures'); if (n > 12) throw new Error('An HDR merge takes at most 12 exposures');
     const none = { state: 'cancelled' as const, width: 0, height: 0, bytes: 0, used: 0, moved: 0 }; const raw = (p: string) => ({ raw: kindOf(p) === 'raw' });
     try {
       // the reference is the exposure of middle brightness (it shares the most detail with both ends)
@@ -308,7 +319,9 @@ export class Engine {
       const fusion = await pool.run<{ fused: Float32Array[]; weights: Float32Array[] }>('hdrSmall', { frames: small, w: sw, h: sh }); if (!alive()) return none; this.emit('makeProgress', { done: n + 1, total: 2 * n + 2, label: 'Blending the exposures' });
       this.room(w * h * 6 + w * h * 3, 'A picture this large'); const acc = new Int16Array(new SharedArrayBuffer(w * h * 6));
       for (let k = 0; k < n; k++) { await pool.run('hdrDetail', { path: req.paths[k], acc, w, h, small: small[k], weight: fusion.weights[k], mw: sw, mh: sh, sx: sx[k], sy: sy[k] }, raw(req.paths[k])); if (!alive()) return none; this.emit('makeProgress', { done: n + 2 + k, total: 2 * n + 2, label: `Detail from exposure ${k + 1} of ${n}` }); }
-      const bytes = await pool.run<number>('hdrFinish', { acc, fused: fusion.fused, mw: sw, mh: sh, w, h, out: req.out }); return { state: 'done', width: w, height: h, bytes, used: n, moved };
+      const bytes = await pool.run<number>('hdrFinish', { stop, acc, fused: fusion.fused, mw: sw, mh: sh, w, h, out: req.out }); if (bytes < 0) return none;
+      const share = fusion.weights.map((wt) => { let t = 0; for (let i = 0; i < wt.length; i++) t += wt[i]; return t / wt.length; }); const all = share.reduce((a, b) => a + b, 0) || 1;
+      return { state: 'done', width: w, height: h, bytes, used: n, moved, frames: share.map((v, k) => ({ dx: sx[k], dy: sy[k], reference: k === L.ref, share: Math.round((v / all) * 1000) / 1000 })), seconds: (Date.now() - t0) / 1000 };
     } catch (e: any) { if (!alive() || /Cancelled/.test(String(e?.message))) return none; throw e; }
   }
 
@@ -317,26 +330,27 @@ export class Engine {
    * `clean`, what moved (people, cars) is left out of the average instead, so the scene comes out empty: per frame, the parts that
    * differ from the scene's median are skipped. Frames are lined up by whole pixels first (shift only).
    */
-  async smoothStack(req: { paths: string[]; out: string; clean: boolean }): Promise<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; used: number; moved: number; shift: number }> {
-    const gen = ++this.makeGen; this.pool.abort('make', 'Cancelled'); const pool = this.pool.scope('make'); const alive = () => gen === this.makeGen; const n = req.paths.length; if (n < 2) throw new Error('This needs at least two frames'); if (n > 250) throw new Error('At most 250 frames can be averaged');
+  async smoothStack(req: { paths: string[]; out: string; clean: boolean }): Promise<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; used: number; moved: number; shift: number; frames?: { dx: number; dy: number; /** the share of the picture in which something moved in this frame (Remove it only) */ moved: number }[]; seconds?: number }> {
+    const t0 = Date.now(); const gen = ++this.makeGen; this.pool.abort('make', 'Cancelled'); const stop = this.newStop(); const pool = this.pool.scope('make'); const alive = () => gen === this.makeGen; const n = req.paths.length; if (n < 2) throw new Error('This needs at least two frames'); if (n > 250) throw new Error('At most 250 frames can be averaged');
     const none = { state: 'cancelled' as const, width: 0, height: 0, bytes: 0, used: 0, moved: 0, shift: 0 }; const raw = (p: string) => ({ raw: kindOf(p) === 'raw' });
     try {
       const L = await this.lineUp(pool, req.paths, 0, alive, 2 * n + 1); if (!L) return none; const { w, h, sw, sh } = L; const scale = w / sw; const sx = L.shifts.map((s) => Math.round(s.dx)), sy = L.shifts.map((s) => Math.round(s.dy)); const small = L.small.map((s, k) => shiftRgb8(s, sw, sh, sx[k] / scale, sy[k] / scale));
-      let masks: Float32Array[] | null = null, moved = 0, fallback: Uint8Array | null = null;
-      if (req.clean) { const m = subjectMasks(small, sw, sh, 1); masks = m.masks; moved = m.moved; fallback = m.background; }
+      let masks: Float32Array[] | null = null, moved = 0, fallback: Uint8Array | null = null, areas: number[] = sx.map(() => 0);
+      if (req.clean) { const m = subjectMasks(small, sw, sh, 1); masks = m.masks; moved = m.moved; fallback = m.background; areas = m.areas; }
       this.room(w * h * 7 + w * h * 3, 'A picture this large'); const sum = new Uint16Array(new SharedArrayBuffer(w * h * 6)), cnt = req.clean ? new Uint8Array(new SharedArrayBuffer(w * h)) : null;
       for (let k = 0; k < n; k++) { await pool.run('accAdd', { path: req.paths[k], sum, cnt, w, h, mask: masks ? masks[k] : null, mw: sw, mh: sh, sx: sx[k], sy: sy[k] }, raw(req.paths[k])); if (!alive()) return none; this.emit('makeProgress', { done: n + k + 1, total: 2 * n + 1, label: `Adding frame ${k + 1} of ${n}` }); }
-      const bytes = await pool.run<number>('accFinish', { sum, cnt, n, w, h, fallback, mw: sw, mh: sh, out: req.out }); return { state: 'done', width: w, height: h, bytes, used: n, moved, shift: Math.max(...sx.map((v, k) => Math.hypot(v, sy[k]))) };
+      const bytes = await pool.run<number>('accFinish', { stop, sum, cnt, n, w, h, fallback, mw: sw, mh: sh, out: req.out }); if (bytes < 0) return none;
+      return { state: 'done', width: w, height: h, bytes, used: n, moved, shift: Math.max(...sx.map((v, k) => Math.hypot(v, sy[k]))), frames: sx.map((v, k) => ({ dx: v, dy: sy[k], moved: Math.round(areas[k] * 10000) / 10000 })), seconds: (Date.now() - t0) / 1000 };
     } catch (e: any) { if (!alive() || /Cancelled/.test(String(e?.message))) return none; throw e; }
   }
 
   /** The last picture of a time-lapse at the full size of the frames: the last frame itself, or (growing and comet trails) everything the video has built up by its end. */
-  async finalStill(req: { paths: string[]; gains: number[]; effect: 'none' | 'grow' | 'comet'; out: string }): Promise<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number }> {
-    const gen = ++this.makeGen; this.pool.abort('make', 'Cancelled'); const pool = this.pool.scope('make'); const alive = () => gen === this.makeGen; const n = req.paths.length; const raw = (p: string) => ({ raw: kindOf(p) === 'raw' }); const none = { state: 'cancelled' as const, width: 0, height: 0, bytes: 0 };
+  async finalStill(req: { paths: string[]; gains: number[]; effect: 'none' | 'grow' | 'comet'; out: string }): Promise<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; seconds?: number }> {
+    const t0 = Date.now(); const gen = ++this.makeGen; this.pool.abort('make', 'Cancelled'); const stop = this.newStop(); const pool = this.pool.scope('make'); const alive = () => gen === this.makeGen; const n = req.paths.length; if (!n) throw new Error('There are no frames'); const raw = (p: string) => ({ raw: kindOf(p) === 'raw' }); const none = { state: 'cancelled' as const, width: 0, height: 0, bytes: 0 };
     try {
       const list = req.effect === 'none' ? [n - 1] : req.paths.map((_p, i) => i); const { w, h } = await pool.run<{ w: number; h: number }>('psize', { path: req.paths[list[0]] }, raw(req.paths[list[0]])); this.room(w * h * 6, 'A picture this large'); const acc = new Uint8Array(new SharedArrayBuffer(w * h * 3));
       for (let j = 0; j < list.length; j++) { const k = list[j]; await pool.run('stillAcc', { path: req.paths[k], acc, w, h, gain: req.gains[k] ?? 1, decay: req.effect === 'comet' ? 0.93 : 1, first: j === 0 }, raw(req.paths[k])); if (!alive()) return none; this.emit('makeProgress', { done: j + 1, total: list.length + 1, label: `Full-size picture: frame ${j + 1} of ${list.length}` }); }
-      const bytes = await pool.run<number>('saveRgb', { data: acc, w, h, out: req.out }); return { state: 'done', width: w, height: h, bytes };
+      const bytes = await pool.run<number>('saveRgb', { stop, data: acc, w, h, out: req.out }); if (bytes < 0) return none; return { state: 'done', width: w, height: h, bytes, seconds: (Date.now() - t0) / 1000 };
     } catch (e: any) { if (!alive() || /Cancelled/.test(String(e?.message))) return none; throw e; }
   }
   /** One frame of a time-lapse as RGBA bytes. */

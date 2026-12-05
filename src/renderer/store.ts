@@ -19,7 +19,7 @@ export const MODES: Record<Mode, { title: string; blurb: string; unit: string }>
 };
 
 export interface State {
-  ready: boolean; settings: Settings; sys: SysInfo | null; stats: SysStats | null; displayGpu: string; version: string;
+  ready: boolean; settings: Settings; sys: SysInfo | null; stats: SysStats | null; displayGpu: string; version: string; /** the blur behind the glass has been turned off for this session because the window was drawn slowly */ lite: boolean;
   view: 'home' | 'editor' | 'tools'; project: Project | null; projectPath: string | null; dirty: boolean;
   selectedId: string | null; /** frames picked in the library with Shift-click, Ctrl-click or Ctrl+A */ picked: string[]; showResult: boolean; compare: boolean; tool: Tool; brush: number; cloneOffset: { dx: number; dy: number };
   job: JobProgress | null; preview: { width: number; height: number; data: Uint8ClampedArray } | null; resultVersion: number;
@@ -93,7 +93,7 @@ export const useApp = create<State>((set, get) => {
   const patchFrame = (id: string, patch: Partial<Frame>) => { const p = get().project; if (!p) return; const i = p.frames.findIndex((f) => f.id === id); if (i < 0) return; const frames = p.frames.slice(); frames[i] = { ...frames[i], ...patch }; set({ project: { ...p, frames } }); };
 
   return {
-    ready: false, settings: { theme: 'system', reducedMotion: 'system', reducedTransparency: false, experience: 'beginner', threads: 0, memoryGb: 0, exportFormat: 'tiff16', recent: [] }, sys: null, stats: null, displayGpu: '', version: '',
+    ready: false, settings: { theme: 'system', reducedMotion: 'system', reducedTransparency: false, experience: 'beginner', threads: 0, memoryGb: 0, exportFormat: 'tiff16', recent: [] }, sys: null, stats: null, displayGpu: '', version: '', lite: false,
     view: 'home', project: null, projectPath: null, dirty: false, selectedId: null, picked: [], showResult: false, compare: false, tool: 'pan', brush: 40, cloneOffset: { dx: 80, dy: 0 },
     job: null, preview: null, resultVersion: 0, panels: { left: true, right: true, film: true }, modal: null, rightTab: 'stack', filter: 'all', importKind: 'light', inspector: false, toasts: [], undoStack: [], redoStack: [], busy: null, zoomLabel: 'Fit', alt: null, compareAlt: false, smart: null, autosaves: [], scan: null, cancelling: false,
     set: (p) => set(p),
@@ -210,7 +210,7 @@ export const useApp = create<State>((set, get) => {
         '## Hardware', '', `- Processor: ${sys?.cpuModel ?? 'unknown'} (${sys?.threads ?? '?'} logical cores)`, `- Memory: ${sys ? (sys.ramTotal / 2 ** 30).toFixed(1) + ' GB' : 'unknown'}`, `- Display GPU: ${st.displayGpu || 'unknown'}`,
         ...(sys?.gpus ?? []).map((g) => `- GPU reported by the engine: ${g.name}${g.vramTotal ? `, ${(g.vramTotal / 2 ** 30).toFixed(1)} GB` : ''}`), `- Stacking runs on: ${sys?.compute.gpuNote ?? 'the CPU'}`, '',
         '## Checks', '', `- Viewer and export colour maths: ${colour}`, `- Processing engine: ${sys ? 'running' : 'not connected'}`, '',
-        '## Settings', '', `- Theme: ${s.theme}; motion: ${s.reducedMotion}; reduced transparency: ${s.reducedTransparency ? 'on' : 'off'}`, `- Worker threads: ${s.threads || 'automatic'}; memory for stacking: ${s.memoryGb ? s.memoryGb + ' GB' : 'automatic'}`, `- Default experience: ${s.experience}; export format: ${s.exportFormat}; notify when finished: ${s.notifyDone === false ? 'off' : 'on'}`, `- Saved presets: ${(s.presets ?? []).length}`, `- Thumbnail cache: ${(cache.bytes / 2 ** 20).toFixed(1)} MB in ${cache.files} files`, '',
+        '## Settings', '', `- Theme: ${s.theme}; motion: ${s.reducedMotion}; reduced transparency: ${s.reducedTransparency ? 'on' : 'off'}; lighter look when drawing is slow: ${s.autoLite === false ? 'off' : 'automatic'}${get().lite ? ' (in effect in this session)' : ''}`, `- Worker threads: ${s.threads || 'automatic'}; memory for stacking: ${s.memoryGb ? s.memoryGb + ' GB' : 'automatic'}`, `- Default experience: ${s.experience}; export format: ${s.exportFormat}; notify when finished: ${s.notifyDone === false ? 'off' : 'on'}`, `- Saved presets: ${(s.presets ?? []).length}`, `- Thumbnail cache: ${(cache.bytes / 2 ** 20).toFixed(1)} MB in ${cache.files} files`, '',
         '## Current session', '', p ? `- Open project: ${MODES[p.mode].title}, ${p.frames.length} frames (${p.frames.filter((f) => f.status === 'error').length} unreadable), ${p.result ? `result ${p.result.width} × ${p.result.height} px` : 'no result yet'}` : '- No project open',
         job ? `- Last job: ${job.state}${job.stage ? `, stage “${job.stage}”` : ''}${job.error ? `, error: ${job.error}` : ''}; ${job.warnings.length} warnings` : '- No stacking job in this session', p?.result?.seconds ? `- Last stack took ${hms(p.result.seconds)}` : ''].filter((x) => x !== '');
       try { await sf.writeText(path, lines.join('\n') + '\n'); get().toast('success', 'Diagnostics report saved.'); } catch (e: any) { get().toast('error', `The report could not be saved: ${e.message}`); } },

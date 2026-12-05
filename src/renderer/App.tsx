@@ -6,6 +6,7 @@ import { ExportDialog, ReportDialog, SettingsDialog, ShortcutsDialog, PresetDial
 import { Editor, TopBar } from './Editor';
 import { GlassCard, GlassContextMenu, GlassTooltipLayer, LiquidGlassButton, SPRING } from './glass';
 import { Home } from './Home';
+import { drawsSlowly } from '../shared/types';
 import { useApp, type Tool } from './store';
 import { ToolsView } from './Tools';
 import { viewerRef } from './Viewer';
@@ -51,7 +52,22 @@ export function App() {
     void sf.setChrome(dark);
   }, [dark]);
   useEffect(() => { document.documentElement.dataset.motion = reduce ? 'reduced' : 'full'; }, [reduce]);
-  useEffect(() => { const soft = !sf.forceGlass && /swiftshader|llvmpipe|software|basic render/i.test(s.displayGpu); document.documentElement.dataset.transparency = s.settings.reducedTransparency || soft ? 'reduced' : 'full'; }, [s.settings.reducedTransparency, s.displayGpu]);
+  useEffect(() => { const soft = !sf.forceGlass && /swiftshader|llvmpipe|software|basic render/i.test(s.displayGpu); document.documentElement.dataset.transparency = s.settings.reducedTransparency || soft || s.lite ? 'reduced' : 'full'; }, [s.settings.reducedTransparency, s.displayGpu, s.lite]);
+  // How fast this computer really draws the window is measured, not guessed from the name of its graphics chip: the times between drawn
+  // pictures are taken for about ninety pictures, while the window is visible and in front. Two slow rounds in a row turn the blur behind
+  // the glass off for the session (the costly part of the look), and a note says so. A fast computer is looked at a few more times, because
+  // a long list of photographs can be what makes it slow.
+  useEffect(() => {
+    if (s.settings.autoLite === false || s.settings.reducedTransparency || s.lite || !s.ready) return; if (!sf.forceGlass && /swiftshader|llvmpipe|software|basic render/i.test(s.displayGpu)) return; /* no graphics chip at all: the blur is off already */ let raf = 0, timer: ReturnType<typeof setTimeout> | undefined, rounds = 0, slow = 0, dead = false;
+    const judge = (gaps: number[]) => { const v = drawsSlowly(gaps); if (v === null) return schedule(4000); rounds++; slow = v ? slow + 1 : 0;
+      if (slow >= 2) { useApp.getState().set({ lite: true }); useApp.getState().toast('info', 'This computer draws the window slowly, so the blur behind the glass was turned off for now. It looks plainer and moves smoothly.', { label: 'Settings', run: () => useApp.getState().set({ modal: 'settings' }) }); return; }
+      if (rounds < 8) schedule(v ? 1200 : 20000); };
+    const round = () => { const gaps: number[] = []; let last = 0; const t0 = performance.now(); const tick = (t: number) => { if (dead) return; if (document.visibilityState !== 'visible' || !document.hasFocus()) last = 0; else { if (last) gaps.push(t - last); last = t; } if (gaps.length < 90 && performance.now() - t0 < 5000) raf = requestAnimationFrame(tick); else judge(gaps); }; raf = requestAnimationFrame(tick); };
+    const schedule = (ms: number) => { if (!dead) timer = setTimeout(round, ms); };
+    (window as any).__sfPacing = judge; // (the tests hand in drawing times of their own)
+    if (!sf.forceGlass) schedule(2500);
+    return () => { dead = true; cancelAnimationFrame(raf); clearTimeout(timer); delete (window as any).__sfPacing; };
+  }, [s.settings.autoLite, s.settings.reducedTransparency, s.lite, s.ready, s.displayGpu]);
   useEffect(() => { const f = (e: BeforeUnloadEvent) => { if (useApp.getState().job?.state === 'running') e.preventDefault(); }; window.addEventListener('beforeunload', f); return () => window.removeEventListener('beforeunload', f); }, []);
   useEffect(() => { document.title = s.project && s.view === 'editor' ? `${s.project.name}${s.dirty ? ' (edited)' : ''} — StackFlow Studio` : 'StackFlow Studio'; }, [s.project?.name, s.dirty, s.view]);
   const editor = s.view === 'editor' && !!s.project;

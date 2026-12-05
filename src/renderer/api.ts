@@ -1,5 +1,6 @@
 // Typed access to the main process (window.sf) and to the engine (direct MessagePort RPC).
 import type { Adjustments, BackgroundSettings, ExportOptions, Frame, JobProgress, Mode, Project, Rect, ResultInfo, RetouchStroke, Settings, StackSettings, SysInfo, SysStats, ViewInfo } from '../shared/types';
+import type { Engine as Eng } from '../engine/engine';
 
 export interface SfApi {
   forceGlass: boolean; autosaveMs: number;
@@ -45,12 +46,13 @@ class EngineClient {
   cancel = () => this.call('cancel');
   scanTrails = (p: { frames: { id: string; path: string }[]; sigma: number; minLength: number; key: string; disabled?: string[] }) => this.call<{ state: 'done' | 'cancelled'; scanned: number; withTrails: number }>('scanTrails', p); cancelScan = () => this.call('cancelScan');
   photoScan = (p: { items: { id: string; path: string }[]; key: string }) => this.call<{ state: 'done' | 'cancelled'; done: number; failed: number }>('photoScan', p); cancelPhotoScan = () => this.call('cancelPhotoScan');
-  timeSlice = (p: { paths: string[]; slices: number; direction: 'right' | 'left' | 'down' | 'up'; out: string }) => this.call<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; slices: number }>('timeSlice', p);
-  actionSequence = (p: { paths: string[]; out: string }) => this.call<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; used: number; of: number; moved: number }>('actionSequence', p); cancelMake = () => this.call('cancelMake');
-  superRes = (p: { paths: string[]; out: string }) => this.call<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; used: number; of: number; skipped: number; filled: number; shifts: number[][] }>('superRes', p);
-  hdrMerge = (p: { paths: string[]; out: string }) => this.call<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; used: number; moved: number }>('hdrMerge', p);
-  smoothStack = (p: { paths: string[]; out: string; clean: boolean }) => this.call<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; used: number; moved: number; shift: number }>('smoothStack', p);
-  finalStill = (p: { paths: string[]; gains: number[]; effect: 'none' | 'grow' | 'comet'; out: string }) => this.call<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number }>('finalStill', p);
+  // (the results of the picture tools are whatever the engine's own methods return: the types are taken from there, so the two cannot drift apart)
+  timeSlice = (p: Parameters<Eng['timeSlice']>[0]) => this.call<Awaited<ReturnType<Eng['timeSlice']>>>('timeSlice', p);
+  actionSequence = (p: Parameters<Eng['actionSequence']>[0]) => this.call<Awaited<ReturnType<Eng['actionSequence']>>>('actionSequence', p); cancelMake = () => this.call('cancelMake');
+  superRes = (p: Parameters<Eng['superRes']>[0]) => this.call<Awaited<ReturnType<Eng['superRes']>>>('superRes', p);
+  hdrMerge = (p: Parameters<Eng['hdrMerge']>[0]) => this.call<Awaited<ReturnType<Eng['hdrMerge']>>>('hdrMerge', p);
+  smoothStack = (p: Parameters<Eng['smoothStack']>[0]) => this.call<Awaited<ReturnType<Eng['smoothStack']>>>('smoothStack', p);
+  finalStill = (p: Parameters<Eng['finalStill']>[0]) => this.call<Awaited<ReturnType<Eng['finalStill']>>>('finalStill', p);
   photoPreview = (p: { path: string }) => this.call<{ path: string; width: number; height: number }>('photoPreview', p);
   videoFrame = (p: { path: string; width: number; height: number; gain: number }) => this.call<{ data: ArrayBuffer }>('videoFrame', p); cancelVideo = () => this.call('cancelVideo');
   openView = (src: string, path?: string) => this.call<ViewInfo>('openView', { src, path });

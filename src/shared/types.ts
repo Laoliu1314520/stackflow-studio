@@ -272,6 +272,8 @@ export interface Settings {
   theme: 'system' | 'light' | 'dark';
   reducedMotion: 'system' | 'on' | 'off';
   reducedTransparency: boolean;
+  /** Turn the blur behind the glass off by itself when the window is drawn slowly (absent = yes). */
+  autoLite?: boolean;
   experience: Experience;
   threads: number; // 0 = auto
   memoryGb: number; // 0 = auto
@@ -307,3 +309,13 @@ export const defaultSettings = (): StackSettings => ({
   deepsky: { method: 'trimmed', kappa: 2.5, transform: 'similarity', interpolation: 'bicubic', normalize: true, weighting: true, maxStars: 200, detectSigma: 5 },
   macro: { method: 'pyramid', align: true, levels: 0, radius: 4, sharpPower: 4, matchExposure: true, haloClamp: true },
 });
+
+/**
+ * Whether this computer draws the window too slowly for blurred glass, judged from the times between drawn pictures (milliseconds).
+ * Slow means the middle one of the usable times is above 30 ms: fewer than about 33 pictures a second. Times above 250 ms are pauses
+ * (a file being loaded, a window that was hidden), not drawing speed, and do not count. With fewer than 40 usable times there is no
+ * answer (null).
+ */
+export function drawsSlowly(gaps: number[]): boolean | null {
+  const g = gaps.filter((v) => v > 0 && v <= 250).sort((a, b) => a - b); if (g.length < 40) return null; return g[g.length >> 1] > 30;
+}

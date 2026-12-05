@@ -1,4 +1,4 @@
-# StackFlow Studio 1.4.1 — User guide
+# StackFlow Studio 1.5.0 — User guide
 
 StackFlow Studio combines many photographs of one scene into a single, better photograph. It has three workspaces:
 
@@ -159,7 +159,7 @@ The histogram shows the picture as displayed. **Crop** (C) trims the picture; **
 
 ## Settings (Ctrl+,)
 
-- **Appearance**: light, dark or system theme; reduced motion; reduced transparency (solid panels instead of glass).
+- **Appearance**: light, dark or system theme; reduced motion; reduced transparency (solid panels instead of glass); and **Lighten the look when drawing is slow** (on by default): the program measures how fast the window is drawn, and below about 30 pictures a second it turns the blur behind the glass off for the session and says so. Switch it off to keep the full look whatever the speed.
 - **Processing**: worker threads and memory for stacking. *Automatic* leaves one processor core for the interface (at most 16 worker threads) and uses at most 45% of the installed memory, and never more than most of what is free.
 - **Disk cache**: size of the thumbnail cache, with a button to clear it.
 - **When a stack finishes**: if the window is in the background, the taskbar button flashes and a notification appears. The program never shuts down or suspends the computer.
@@ -267,12 +267,24 @@ Choose the frames of a burst taken without moving the camera (a jump, a trick, a
 
 Small movement of a hand-held camera between the frames is taken out first (shift only, not rotation). If the frames cannot be lined up reliably (a subject crossing a plain sky gives nothing to hold on to), they are used as they are.
 
+### What every picture tool shows
+
+Time slice, Action sequence, Super-resolution, HDR merge and Long exposure work the same way: choose the frames, press *Make the picture*, choose where to save it.
+
+- **The frames** are listed under the picture in the order they were taken, each with its shutter time. Once the picture is made, every frame says what became of it: *the reference*, *moved back 3.2 px*, *left out: did not line up*, *34% of the blend*, *band 7*, *subject placed*.
+- **The details** under the result give the size in pixels and megapixels, the file and its size, how many frames were used, how far the frames had to be moved, and the time it took.
+- **Hold to compare with the first frame**: press and hold the button on the picture to see the first frame, let go to see the result again.
+- **Cancel means no file.** A picture is written under a temporary name and put in place only when it is finished. If you cancel, or something fails, a picture you saved earlier under the same name stays as it was.
+- Choosing other photographs, clearing the list or changing the tool stops a picture that is being made.
+- A frame that is damaged, empty or no longer there is named in the message, and so is a frame of a different size.
+
 ### Super-resolution
 
 Choose 4 to 32 frames of one still scene, taken as a burst by hand or as a pixel-shift series (at least 2, at most 64). Between the frames the camera has moved by a fraction of a pixel, so together they hold finer detail than any one of them. The frames are lined up to within a tenth of a pixel and merged into a picture with **twice the width and twice the height**: 45-megapixel frames give a 180-megapixel picture.
 
 - It needs a scene that does not move and frames that differ by a small shift. A hand-held burst does; a camera locked on a tripod without pixel shift gives nothing new, and the result line says so (*% of the fine grid filled from real samples*).
-- Frames that turned, or in which something moved, are left out; the result line says how many were used.
+- Something that moves during the burst (a person, a branch, a car) is not laid over itself: where the frames disagree, the first frame is used alone, and the details say in how much of the picture that happened. That part is enlarged but gains no detail.
+- Frames that turned, or in which a large part moved, are left out; the result line says how many were used.
 - In a test with frames made from three real pictures, eight frames came 2.6 to 4.1 dB closer to the real scene than one frame enlarged. Expect less from noisy, soft or heavily compressed frames.
 - It works from the full-size pictures stored inside raw files (8 bits per colour), not from the raw sensor data. It is therefore not the same as a camera maker's pixel-shift merge, and it does not remove colour moiré the way that does.
 - A picture of 180 megapixels needs about 2 GB of free memory while it is made (measured: 1.8 GB for four 45-megapixel frames, in 22 seconds on a two-core test machine). If there is not enough, the tool says so before it starts.
@@ -299,6 +311,13 @@ Time slice, Action sequence, Super-resolution, HDR merge and Long exposure take 
 ## Selecting frames in the library
 
 In a project, Shift-click selects a range of frames, Ctrl-click adds or removes one, and Ctrl+A selects everything the list is showing (choose *Accepted* first to get only those). *Select frames without trails* selects every frame in which no trail was found. *Copy to a folder* copies the selection into a folder named *StackFlow selection* beside the originals; nothing is moved or changed.
+
+## Slower computers
+
+- **The look adapts.** If the window is drawn at fewer than about 30 pictures a second (measured, on two measurements in a row), the blur behind the glass is turned off for the session. Everything else stays the same.
+- **Long lists stay light.** In Pick the best, photographs that are not on screen are not drawn, cards do not blur what is behind them, and measurements are applied a few times a second instead of one by one.
+- **Memory is checked first.** Every picture tool works out how much memory its picture needs and says so before it starts if there is not enough free.
+- Reduced motion (Settings, or the Windows setting) replaces every transition with an instant change.
 
 ## How much of the computer it uses
 

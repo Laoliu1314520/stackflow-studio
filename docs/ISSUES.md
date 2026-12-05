@@ -78,3 +78,12 @@ SF-101, SF-105, SF-111 and SF-112 were found by the end-to-end and compatibility
 | SF-214 | P2 | HDR merge does not remove ghosts of things that moved between exposures. | Open. |
 | SF-215 | P2 | Super-resolution is untested on a real hand-held burst from a high-resolution camera. | Needs the owner's photographs. |
 | SF-136 | P1 | Super-resolution of 45-megapixel frames needed 4.5 GB of memory in 1.4.0, more than three times what its own memory check asked for (found by running it at full size after publishing). | Fixed in 1.4.1: 1.8 GB measured; frames read straight to 8 bits, sharpening in bands, JPEG written without whole-picture buffering. |
+| SF-137 | P1 | A picture tool that failed or was cancelled half-way could leave a broken file, or overwrite a good picture saved earlier under the same name; Cancel during the final save still produced a file. | Fixed in 1.5.0: written under a temporary name, put in place only when finished; Cancel means no file. |
+| SF-138 | P1 | Choosing other photographs, clearing the list or changing the tool while a picture was being made left its progress and, later, its result showing in the wrong place. | Fixed in 1.5.0: the picture is stopped. |
+| SF-139 | P2 | Cancel did nothing during the "full-size last frame" step of a time-lapse; a picture started while a video was being encoded mixed up the two progress bars. | Fixed in 1.5.0. |
+| SF-140 | P2 | "Input file contains unsupported image format" and "The frames are not all the same size" did not say which file. | Fixed in 1.5.0: every such message names the file. |
+| SF-141 | P1 | Super-resolution laid something that moved during the burst over itself (ghosts). | Fixed in 1.5.0: the first frame alone is used where the frames disagree. |
+| SF-142 | P1 | Pick the best redrew the whole list for every photograph measured, and drew and blurred every card whether on screen or not: with several hundred photographs the window stuttered. | Fixed in 1.5.0; figures in the test report. |
+| SF-143 | P2 | The nine tool cards stayed three across in a narrow window (a style rule added twice overrode the narrow layout). | Fixed in 1.5.0. |
+| SF-144 | P2 | The compare button on a result shrank when held, so the pointer could end up outside it and the comparison flickered (found by the test written for it, before release). | Fixed in 1.5.0. |
+| SF-216 | P2 | The automatic lighter look has not been seen to trigger on a real slow graphics chip. | Needs such a computer. |

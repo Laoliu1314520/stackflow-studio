@@ -75,3 +75,11 @@ export function shiftRgb8(src: Uint8Array, w: number, h: number, dx: number, dy:
     for (let c = 0; c < 3; c++) out[o + c] = (src[i + c] * (1 - tx) + src[i + 3 + c] * tx) * (1 - ty) + (src[i + w * 3 + c] * (1 - tx) + src[i + w * 3 + 3 + c] * tx) * ty + 0.5; } }
   return out;
 }
+
+/** An 8-bit RGB picture blurred with a 1-4-6-4-1 kernel in both directions. Used before looking for what moved between the frames of a burst: the false patterns a sensor makes of very fine detail differ from frame to frame but do not survive the blur, something that really moved does. */
+export function soften8(src: Uint8Array, w: number, h: number): Uint8Array {
+  const t = new Float32Array(src.length), out = new Uint8Array(src.length);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const l2 = Math.max(0, x - 2), l1 = Math.max(0, x - 1), r1 = Math.min(w - 1, x + 1), r2 = Math.min(w - 1, x + 2), row = y * w; for (let c = 0; c < 3; c++) t[(row + x) * 3 + c] = (src[(row + l2) * 3 + c] + 4 * src[(row + l1) * 3 + c] + 6 * src[(row + x) * 3 + c] + 4 * src[(row + r1) * 3 + c] + src[(row + r2) * 3 + c]) / 16; }
+  for (let y = 0; y < h; y++) { const u2 = Math.max(0, y - 2) * w, u1 = Math.max(0, y - 1) * w, d1 = Math.min(h - 1, y + 1) * w, d2 = Math.min(h - 1, y + 2) * w, row = y * w; for (let x = 0; x < w; x++) for (let c = 0; c < 3; c++) out[(row + x) * 3 + c] = (t[(u2 + x) * 3 + c] + 4 * t[(u1 + x) * 3 + c] + 6 * t[(row + x) * 3 + c] + 4 * t[(d1 + x) * 3 + c] + t[(d2 + x) * 3 + c]) / 16 + 0.5; }
+  return out;
+}
