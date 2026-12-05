@@ -111,6 +111,14 @@ function spread(grid: Float32Array, tw: number, th: number, w: number, h: number
   return out;
 }
 
+/** A wide blur (about 9 pixels) of a picture, computed on 4×4 block averages and enlarged again: the broad part needs no more detail than that. */
+function broadBlur(d: Float32Array, w: number, h: number): Float32Array {
+  const T = 4, tw = Math.max(1, Math.ceil(w / T)), th = Math.max(1, Math.ceil(h / T)); const grid = new Float32Array(tw * th), cnt = new Uint16Array(tw * th);
+  for (let y = 0; y < h; y++) { const ty = Math.min(th - 1, (y / T) | 0) * tw; for (let x = 0; x < w; x++) { const t = ty + Math.min(tw - 1, (x / T) | 0); grid[t] += d[y * w + x]; cnt[t]++; } }
+  for (let t = 0; t < tw * th; t++) grid[t] /= cnt[t] || 1;
+  return spread(blurPlane(grid, tw, th, 9 / T), tw, th, w, h, T);
+}
+
 /**
  * For every lit pixel: the largest share of lit pixels along a straight line of `len` pixels through it, over `K` directions.
  * The lines are three pixels thick, so a trail that wanders by a pixel still counts. A trail lights most of its line; star
@@ -118,22 +126,28 @@ function spread(grid: Float32Array, tw: number, th: number, w: number, h: number
  * discrete lines), and only lit pixels are evaluated.
  */
 function lineShare(on: Uint8Array, w: number, h: number, len: number, K: number): Float32Array {
-  const onV = new Uint8Array(w * h), onH = new Uint8Array(w * h);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x; if (!on[i]) continue; onV[i] = 1; if (y > 0) onV[i - w] = 1; if (y < h - 1) onV[i + w] = 1; onH[i] = 1; if (x > 0) onH[i - 1] = 1; if (x < w - 1) onH[i + 1] = 1; }
+  const onV = new Uint8Array(w * h), onH = new Uint8Array(w * h); const lit: number[] = [];
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x; if (!on[i]) continue; lit.push(i); onV[i] = 1; if (y > 0) onV[i - w] = 1; if (y < h - 1) onV[i + w] = 1; onH[i] = 1; if (x > 0) onH[i - 1] = 1; if (x < w - 1) onH[i + 1] = 1; }
   const best = new Float32Array(w * h); const half = len >> 1, minN = Math.ceil(len * 0.6); const Kh = Math.max(2, K >> 1);
-  const pass = (src: Uint8Array, major: number, minor: number, at: (a: number, b: number) => number) => {
-    const off = new Int32Array(major), val = new Uint8Array(major), ps = new Int32Array(major + 1), pk = new Int32Array(major + 1), pos = new Int32Array(major);
-    for (let k = 0; k < Kh; k++) {
-      const sl = Math.tan(-Math.PI / 4 + ((k + 0.5) * (Math.PI / 2)) / Kh); let omin = 0, omax = 0; for (let a = 0; a < major; a++) { const o = Math.round(a * sl); off[a] = o; if (o < omin) omin = o; if (o > omax) omax = o; }
-      for (let c = -omax; c <= minor - 1 - omin; c++) {
-        let any = 0; for (let a = 0; a < major; a++) { const b = c + off[a]; if (b < 0 || b >= minor) { val[a] = 0; pos[a] = -1; ps[a + 1] = ps[a]; pk[a + 1] = pk[a]; continue; } const i = at(a, b); pos[a] = i; const v = src[i]; val[a] = v; any |= v; ps[a + 1] = ps[a] + v; pk[a + 1] = pk[a] + 1; }
-        if (!any) continue;
-        for (let a = 0; a < major; a++) { if (!val[a]) continue; const lo = a - half < 0 ? 0 : a - half, hi = a + half >= major ? major - 1 : a + half; const n = pk[hi + 1] - pk[lo]; if (n < minN) continue; const f = (ps[hi + 1] - ps[lo]) / n; const i = pos[a]; if (f > best[i]) best[i] = f; }
-      }
-    }
+  // One table of steps per direction: `Kh` directions closer to horizontal (read from the vertically thickened picture), then `Kh` closer
+  // to vertical (read from the horizontally thickened one).
+  const dxs = new Int8Array(2 * Kh * len), dys = new Int8Array(2 * Kh * len);
+  for (let k = 0; k < Kh; k++) { const sl = Math.tan(-Math.PI / 4 + ((k + 0.5) * (Math.PI / 2)) / Kh); for (let d = -half; d <= half; d++) { dxs[k * len + d + half] = d; dys[k * len + d + half] = Math.round(d * sl); dxs[(Kh + k) * len + d + half] = Math.round(d * sl); dys[(Kh + k) * len + d + half] = d; } }
+  const count = (i: number, x: number, y: number, dir: number): number => {
+    const src = dir < Kh ? onV : onH; const o = dir * len; let n = 0, c = 0;
+    if (x >= half + 1 && y >= half + 1 && x < w - half - 1 && y < h - half - 1) { for (let q = 0; q < len; q++) c += src[i + dys[o + q] * w + dxs[o + q]]; return c / len; }
+    for (let q = 0; q < len; q++) { const xx = x + dxs[o + q], yy = y + dys[o + q]; if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue; n++; c += src[yy * w + xx]; }
+    return n >= minN ? c / n : 0;
   };
-  pass(onV, w, h, (a, b) => b * w + a); // lines closer to horizontal: thick vertically
-  pass(onH, h, w, (a, b) => a * w + b); // lines closer to vertical: thick horizontally
+  // Only lit pixels are looked at, and in two rounds: every third direction first; the directions in between only where that found the
+  // makings of a line (the lines are three pixels thick, so a line shows up clearly even 7 degrees off its true direction).
+  const STEP = 3, WORTH = 0.3;
+  for (const i of lit) {
+    const x = i % w, y = (i - x) / w; let m = 0;
+    for (let dir = 1; dir < 2 * Kh; dir += STEP) { const f = count(i, x, y, dir); if (f > m) m = f; }
+    if (m >= WORTH) for (let dir = 0; dir < 2 * Kh; dir++) { if (dir % STEP === 1) continue; const f = count(i, x, y, dir); if (f > m) m = f; }
+    best[i] = m;
+  }
   return best;
 }
 
@@ -155,7 +169,7 @@ export function trailCandidates(cur: Float32Array, prev: Float32Array | null, ne
   // trail in a neighbouring frame leaves a pale band on either side here; `inStructure` recognises it by the trail in that neighbour.)
   const change = new Float32Array(w * h), noise = new Float32Array(w * h);
   for (let i = 0; i < w * h; i++) { change[i] = cur[i] - (prev && next ? (prev[i] + next[i]) / 2 : one[i]); noise[i] = cur[i] - one[i]; }
-  const broad = blurPlane(change, w, h, 9); const sig = tileSigma(noise, cur, w, h);
+  const broad = broadBlur(change, w, h); const sig = tileSigma(noise, cur, w, h);
   const z = change; // reuse the buffer
   const tlo = Math.max(1.5, Math.min(3.5, opts.sigma / 3)); const on = new Uint8Array(w * h); let lit = 0;
   for (let i = 0; i < w * h; i++) { const nb = dp && dn ? Math.max(dp[i], dn[i]) : dp ? dp[i] : dn![i]; const v = (cur[i] - broad[i] - nb) / sig[i]; z[i] = v; if (v > tlo) { on[i] = 1; lit++; } }
@@ -179,7 +193,7 @@ export function trailCandidates(cur: Float32Array, prev: Float32Array | null, ne
   const loose = new Uint8Array(w * h); for (let i = 0; i < w * h; i++) if (on[i] && share[i] >= 0.45) loose[i] = 1; // the dashes at full length, ends included
   for (const d of findLines(loose, z, w, h, Math.max(60, minLen), 1)) {
     if (d.segments < 4 || !real(d)) continue; const m = measure(d); if (m.lit < 0.35 || m.score >= 0.85) continue; // (an unbroken line is found below)
-    out.push({ ...d, kind: 'airplane', score: m.score, dashed: true });
+    out.push({ ...d, kind: m.lit < 0.6 ? 'airplane' : 'satellite', score: m.score, dashed: true }); // mostly gap: a blinking light; mostly lit: a steady one with a few breaks
   }
   const rows = out.slice(); const along = (a: Streak, b: Streak) => { const r = relate(a, b); return r.parallel && r.side <= 6 ? r.shared * Math.min(r.L, r.Lq) : 0; };
   for (const { cover, ...l } of joinLines(mask, z, w, h, minLen)) {

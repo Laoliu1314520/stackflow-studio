@@ -4,6 +4,8 @@
 // Two properties matter for large camera RAW files:
 //  - Memory. The RAW decoder keeps a heap of roughly 17 bytes per pixel alive in every worker that has ever used it (WebAssembly memory
 //    cannot shrink). RAW tasks therefore run only on the first `rawSlots` workers, however many workers there are.
+//  - Idle memory. Workers are started when there is work for them and stopped again after a quarter of a minute without any, so the
+//    program holds no decoder heaps and no worker threads while you are only looking at a result.
 //  - Cancelling. A decode cannot be interrupted from inside, so cancelling a group of jobs stops the workers that are running them and
 //    starts fresh ones. The caller's promises reject at once; nothing waits for a decode to finish.
 import { Worker } from 'node:worker_threads';
@@ -25,12 +27,21 @@ export interface PoolApi {
 export class Pool implements PoolApi {
   readonly size: number;
   private slots: (Worker | null)[] = []; private busy = new Map<number, Job>(); private usedRaw = new Set<number>(); private queue: Job[] = []; private seq = 1; private dead = false; private file?: string;
-  private raw = 2;
+  private raw = 2; private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Workers alive right now (for diagnostics and tests). */
+  get alive(): number { return this.slots.filter(Boolean).length; }
 
   constructor(size: number, workerFile?: string) {
     this.size = workerFile ? Math.max(0, size) : 0; this.file = workerFile; this.raw = Math.min(2, Math.max(1, this.size));
-    for (let i = 0; i < this.size; i++) this.spawn(i);
+    for (let i = 0; i < this.size; i++) this.slots[i] = null; // started on demand
   }
+
+  /** Stops every worker once nothing has run for `IDLE_MS`; the next job starts fresh ones. */
+  private rest(): void {
+    if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; } if (this.dead || this.queue.length || this.busy.size) return;
+    this.idleTimer = setTimeout(() => { this.idleTimer = null; if (this.dead || this.queue.length || this.busy.size) return; for (let i = 0; i < this.size; i++) { const w = this.slots[i]; if (!w) continue; this.slots[i] = null; this.usedRaw.delete(i); w.removeAllListeners(); void w.terminate().catch(() => {}); } }, Pool.IDLE_MS); this.idleTimer.unref?.();
+  }
+  static IDLE_MS = 15000;
 
   /** How many workers may hold a RAW decoder. */
   get rawSlots(): number { return this.raw; }
@@ -47,24 +58,24 @@ export class Pool implements PoolApi {
       if (this.slots[i] !== w) return; const job = this.busy.get(i); if (!job || job.id !== m.id) return; this.busy.delete(i);
       if (m.error) job.reject(new Error(m.error)); else job.resolve(m.result);
       if (i >= this.raw && this.usedRaw.has(i)) this.replace(i);
-      this.pump();
+      this.pump(); this.rest();
     });
     w.on('error', (e) => {
       if (this.slots[i] !== w) return; const job = this.busy.get(i); this.busy.delete(i); this.slots[i] = null; this.usedRaw.delete(i);
-      if (job) job.reject(e instanceof Error ? e : new Error(String(e))); if (!this.dead) this.spawn(i); this.pump();
+      if (job) job.reject(e instanceof Error ? e : new Error(String(e))); this.pump(); this.rest();
     });
   }
 
   /** Stops the worker in a slot (whatever it is doing) and starts a fresh one. */
   private replace(i: number): void {
     const w = this.slots[i]; this.slots[i] = null; this.usedRaw.delete(i);
-    if (w) { w.removeAllListeners(); void w.terminate().catch(() => {}); }
-    if (!this.dead) this.spawn(i);
+    if (w) { w.removeAllListeners(); void w.terminate().catch(() => {}); } // (a fresh one starts when the slot is next needed)
   }
 
   private pump(): void {
     if (!this.queue.length) return;
-    const idle: number[] = []; for (let i = 0; i < this.size; i++) if (this.slots[i] && !this.busy.has(i)) idle.push(i);
+    if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
+    const idle: number[] = []; for (let i = 0; i < this.size; i++) if (!this.busy.has(i)) idle.push(i);
     if (!idle.length) return;
     const rest: Job[] = [];
     for (const job of this.queue) {
@@ -73,7 +84,7 @@ export class Pool implements PoolApi {
       if (job.raw) { for (let j = 0; j < idle.length; j++) if (idle[j] < this.raw) { k = j; break; } }
       else if (idle.length) k = idle.length - 1;
       if (k < 0) { rest.push(job); continue; }
-      const i = idle.splice(k, 1)[0]; this.busy.set(i, job); if (job.raw) this.usedRaw.add(i); this.slots[i]!.postMessage(job.msg);
+      const i = idle.splice(k, 1)[0]; if (!this.slots[i]) this.spawn(i); this.busy.set(i, job); if (job.raw) this.usedRaw.add(i); this.slots[i]!.postMessage(job.msg);
     }
     this.queue = rest;
   }
@@ -116,14 +127,14 @@ export class Pool implements PoolApi {
   abort(group: string, reason = 'cancelled'): void {
     const keep: Job[] = []; for (const j of this.queue) { if (j.group === group) j.reject(new Error(reason)); else keep.push(j); } this.queue = keep;
     for (const [i, job] of [...this.busy]) if (job.group === group) { this.busy.delete(i); job.reject(new Error(reason)); this.replace(i); }
-    this.pump();
+    this.pump(); this.rest();
   }
 
   /** Jobs running or waiting, for diagnostics and tests. */
   get pending(): number { return this.queue.length + this.busy.size; }
 
   async destroy(): Promise<void> {
-    this.dead = true; for (const j of this.queue) j.reject(new Error('pool destroyed')); this.queue = [];
+    this.dead = true; if (this.idleTimer) clearTimeout(this.idleTimer); for (const j of this.queue) j.reject(new Error('pool destroyed')); this.queue = [];
     const ws = this.slots.filter(Boolean) as Worker[]; this.slots = []; for (const job of this.busy.values()) job.reject(new Error('pool destroyed')); this.busy.clear();
     await Promise.all(ws.map((w) => { w.removeAllListeners(); return w.terminate().catch(() => 0); }));
   }

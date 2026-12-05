@@ -244,7 +244,13 @@ export const useApp = create<State>((set, get) => {
       const p = get().project; if (!p || get().job?.state === 'running') return;
       if (p.frames.some((f) => f.status === 'pending')) { get().toast('info', 'Still reading your files. Stacking can start in a moment.'); return; }
       // Trails are looked for before anything is stacked, so that frames with a trail can be left out or have it erased.
-      if (needsScan(p) || get().scan) { if (!(await get().runScan())) return; if (get().job?.state === 'running' || get().project?.id !== p.id) return; }
+      // A check that is already running may be stopped and started again when the project changes under it (files still arriving, a setting
+      // moved). Stack waits for a check that matches the project as it is now, instead of giving up quietly when the first one was stopped.
+      if (needsScan(p) || get().scan) {
+        get().toast('info', 'Checking the frames for trails first. Stacking starts right after.');
+        for (let tries = 0; tries < 6 && (needsScan(get().project) || get().scan); tries++) { const ok = await get().runScan(); if (get().job?.state === 'running' || get().project?.id !== p.id) return; if (!ok && !needsScan(get().project)) break; }
+        if (needsScan(get().project)) { get().toast('warn', 'The frames could not be checked for trails, so nothing was stacked. Press Stack again; if this repeats, set “Exposures with a trail” so that trails are not looked for.'); return; }
+      }
       get().syncAuto();
       const cur = get().project!; const lights = cur.frames.filter((f) => f.kind === 'light' && f.flag === 'accepted' && f.status === 'ready');
       const need = cur.mode === 'trails' ? 2 : 2; if (lights.length < need) { get().toast('warn', `Add at least ${need} ${MODES[cur.mode].unit} to stack.`); return; }

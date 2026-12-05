@@ -44,7 +44,7 @@ const methods: Record<string, (p: any) => any> = {
 process.parentPort.on('message', (e) => {
   const msg = e.data;
   if (msg?.type === 'init') {
-    engine = new Engine({ cacheDir: msg.cacheDir, threads: msg.threads, memoryGb: msg.memoryGb, workerFile: join(__dirname, 'worker.js'), emit: (event, data) => send({ event, data }) });
+    engine = new Engine({ cacheDir: msg.cacheDir, threads: msg.threads, memoryGb: msg.memoryGb, usage: msg.usage, workerFile: join(__dirname, 'worker.js'), emit: (event, data) => send({ event, data }) });
     process.parentPort.postMessage({ type: 'ready' });
   } else if (msg?.type === 'port') {
     port?.close?.(); port = e.ports[0];

@@ -1,4 +1,5 @@
 // Settings, export and keyboard-shortcut dialogs.
+import { usageLimits, type Usage } from '../shared/types';
 import { useEffect, useState } from 'react';
 import type { ExportOptions } from '../shared/types';
 import { sf } from './api';
@@ -12,11 +13,11 @@ export const SHORTCUTS: [string, string][] = [
 ];
 
 export function SettingsDialog() {
-  const s = useApp(); const st = s.settings; const open = s.modal === 'settings'; const [threads, setThreads] = useState(st.threads); const [mem, setMem] = useState(st.memoryGb);
+  const s = useApp(); const st = s.settings; const open = s.modal === 'settings'; const [threads, setThreads] = useState(st.threads); const [mem, setMem] = useState(st.memoryGb); const [usage, setUsage] = useState<Usage>(st.usage ?? 'balanced');
   const [cache, setCache] = useState<{ bytes: number; files: number; path: string } | null>(null);
-  useEffect(() => { if (open) { setThreads(st.threads); setMem(st.memoryGb); setCache(null); void sf.cacheInfo().then(setCache); } }, [open]);
-  const cores = navigator.hardwareConcurrency || 8; const ramGb = s.sys ? Math.round(s.sys.ramTotal / 2 ** 30) : 16; const perfChanged = threads !== st.threads || mem !== st.memoryGb; const running = s.job?.state === 'running';
-  const applyPerf = async () => { await s.setSettings({ threads, memoryGb: mem }); await sf.restartEngine(); };
+  useEffect(() => { if (open) { setThreads(st.threads); setMem(st.memoryGb); setUsage(st.usage ?? 'balanced'); setCache(null); void sf.cacheInfo().then(setCache); } }, [open]);
+  const cores = navigator.hardwareConcurrency || 8; const ramGb = s.sys ? Math.round(s.sys.ramTotal / 2 ** 30) : 16; const perfChanged = threads !== st.threads || mem !== st.memoryGb || usage !== (st.usage ?? 'balanced'); const auto = usageLimits(usage, cores, ramGb); const running = s.job?.state === 'running';
+  const applyPerf = async () => { await s.setSettings({ threads, memoryGb: mem, usage }); await sf.restartEngine(); };
   return (
     <GlassModal open={open} title="Settings" onClose={() => s.set({ modal: null })}>
       <div className="section-title">Appearance</div>
@@ -26,8 +27,9 @@ export function SettingsDialog() {
       <div className="section-title">New projects</div>
       <div className="row"><div><div className="name">Start in</div><div className="hint">Beginner chooses every parameter for you. You can switch at any time.</div></div><AnimatedSegmentedControl label="Default experience" value={st.experience} onChange={(experience) => s.setSettings({ experience })} options={[{ value: 'beginner', label: 'Beginner' }, { value: 'pro', label: 'Professional' }]} /></div>
       <div className="section-title">Processing</div>
-      <GlassSlider label="Worker threads" value={threads} min={0} max={cores} step={1} format={(v) => (v === 0 ? `Automatic (${Math.max(1, cores - 1)})` : String(v))} onChange={(v) => setThreads(Math.round(v))} />
-      <GlassSlider label="Memory for stacking" value={mem} min={0} max={Math.max(4, ramGb - 4)} step={1} format={(v) => (v === 0 ? `Automatic (${Math.max(1.5, ramGb * 0.45).toFixed(0)} GB)` : `${v} GB`)} onChange={(v) => setMem(Math.round(v))} />
+      <div className="row"><div><div className="name">Use of this computer</div><div className="hint" data-testid="usage-hint">{usage === 'light' ? 'A quarter of the processor. Slowest, and the computer stays free for other work.' : usage === 'full' ? 'All processor threads but one. Fastest; other programs will feel slower while a stack runs.' : 'Half of the processor. The usual choice.'} Automatic now means {auto.threads} thread{auto.threads === 1 ? '' : 's'} and {auto.memoryGb.toFixed(0)} GB. Processing always runs at low priority, and its workers are shut down when idle.</div></div><AnimatedSegmentedControl label="Use of this computer" value={usage} onChange={(v: Usage) => setUsage(v)} options={[{ value: 'light', label: 'Light' }, { value: 'balanced', label: 'Balanced' }, { value: 'full', label: 'Full' }]} /></div>
+      <GlassSlider label="Worker threads" value={threads} min={0} max={cores} step={1} format={(v) => (v === 0 ? `Automatic (${auto.threads})` : String(v))} onChange={(v) => setThreads(Math.round(v))} />
+      <GlassSlider label="Memory for stacking" value={mem} min={0} max={Math.max(4, ramGb - 4)} step={1} format={(v) => (v === 0 ? `Automatic (${auto.memoryGb.toFixed(0)} GB)` : `${v} GB`)} onChange={(v) => setMem(Math.round(v))} />
       {perfChanged && <div className="row"><div className="hint">{running ? 'Finish or cancel the running stack before applying.' : 'Applying restarts the processing engine. The stacked image must then be recreated.'}</div><LiquidGlassButton size="sm" variant="primary" disabled={running} onClick={applyPerf}>Apply</LiquidGlassButton></div>}
       <div className="note num" style={{ marginTop: 8 }}>
         {s.sys && <div>Processor: {s.sys.cpuModel}. Memory: {ramGb} GB.</div>}

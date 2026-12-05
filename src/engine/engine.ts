@@ -1,5 +1,6 @@
 // The engine: frame analysis queue, stacking jobs with measured progress, the tile server for the viewer,
 // retouching, export and project files. It is UI-agnostic; host.ts exposes it over a message port.
+import { usageLimits, type Usage } from '../shared/types';
 import { createHash } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createReadStream, createWriteStream, existsSync, statSync } from 'node:fs';
@@ -20,7 +21,7 @@ import { Pool } from './pool';
 import { applyStroke } from './retouch';
 import type { AnalyzeResult, DecodeResult, PhotoResult, ScanProxy } from './tasks';
 
-export interface EngineOptions { cacheDir: string; workerFile?: string; threads?: number; memoryGb?: number; emit: (event: string, data: any, transfer?: ArrayBuffer[]) => void }
+export interface EngineOptions { cacheDir: string; workerFile?: string; threads?: number; memoryGb?: number; usage?: Usage; emit: (event: string, data: any, transfer?: ArrayBuffer[]) => void }
 export interface StackRequest { jobId: string; mode: Mode; frames: (Pick<Frame, 'id' | 'path' | 'name' | 'kind' | 'flag' | 'masks' | 'detections'> & Partial<Pick<Frame, 'scanKey' | 'meta'>>)[]; settings: StackSettings; referenceId?: string;
   /** 'alt' stacks into a second slot for comparing methods; the main result and the frame annotations are left alone. */
   slot?: 'main' | 'alt' }
@@ -43,8 +44,9 @@ export class Engine {
     const cores = os.availableParallelism?.() ?? os.cpus().length;
     // Automatic: one core is left for the interface, and no more than 16 workers. The band kernels are limited by memory speed well before
     // that, and every worker costs memory of its own.
-    this.threads = Math.max(1, o.threads && o.threads > 0 ? Math.min(o.threads, cores) : Math.min(16, Math.max(1, cores - 1)));
-    this.memBytes = (o.memoryGb && o.memoryGb > 0 ? o.memoryGb : Math.max(1.5, (os.totalmem() / 2 ** 30) * 0.45)) * 2 ** 30;
+    const auto = usageLimits(o.usage, cores, os.totalmem() / 2 ** 30);
+    this.threads = Math.max(1, o.threads && o.threads > 0 ? Math.min(o.threads, cores) : auto.threads);
+    this.memBytes = (o.memoryGb && o.memoryGb > 0 ? o.memoryGb : auto.memoryGb) * 2 ** 30;
     this.pool = new Pool(this.threads, o.workerFile); this.pool.setRawSlots(Math.min(4, this.threads));
   }
 

@@ -251,6 +251,13 @@ export interface ExportOptions {
 
 export interface ViewInfo { src: string; width: number; height: number; levels: number; tile: number; version: number }
 
+export type Usage = 'light' | 'balanced' | 'full';
+/** Automatic limits for a computer with `cores` logical processors and `ramGb` of memory. */
+export function usageLimits(usage: Usage | undefined, cores: number, ramGb: number): { threads: number; memoryGb: number } {
+  const u = usage ?? 'balanced'; const threads = u === 'light' ? Math.round(cores / 4) : u === 'full' ? cores - 1 : Math.round(cores / 2);
+  return { threads: Math.max(1, Math.min(16, threads)), memoryGb: Math.max(1.5, ramGb * (u === 'light' ? 0.2 : u === 'full' ? 0.45 : 0.3)) };
+}
+
 export interface Settings {
   theme: 'system' | 'light' | 'dark';
   reducedMotion: 'system' | 'on' | 'off';
@@ -258,6 +265,8 @@ export interface Settings {
   experience: Experience;
   threads: number; // 0 = auto
   memoryGb: number; // 0 = auto
+  /** How much of the computer the automatic thread and memory limits take. Absent = 'balanced'. */
+  usage?: Usage;
   exportFormat: ExportOptions['format'];
   /** Tell the user when a stack finishes while the window is in the background. Absent = on. */
   notifyDone?: boolean;

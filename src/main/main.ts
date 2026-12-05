@@ -25,7 +25,7 @@ function startEngine(): void {
   engineReady = false; engineEpoch++; const dir = join(__dirname, '..', 'engine');
   const child = utilityProcess.fork(join(dir, 'host.js'), [], { serviceName: 'StackFlow Engine', env: { ...process.env, SF_ENGINE_DIR: dir } }); engine = child;
   child.on('message', (m: any) => { if (m?.type === 'ready') { engineReady = true; if (uiWantsEngine) connectEngine(); } });
-  child.once('spawn', () => child.postMessage({ type: 'init', cacheDir: cacheDir(), threads: settings.threads, memoryGb: settings.memoryGb }));
+  child.once('spawn', () => child.postMessage({ type: 'init', cacheDir: cacheDir(), threads: settings.threads, memoryGb: settings.memoryGb, usage: settings.usage }));
   child.once('exit', (code) => { if (engine !== child) return; engine = null; engineReady = false; if (quitting) return; win?.webContents.send('engine:down', { code }); setTimeout(startEngine, 300); });
 }
 function connectEngine(): void {
