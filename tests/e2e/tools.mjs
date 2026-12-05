@@ -39,7 +39,8 @@ t += 400000; for (const e of [1 / 500, 1 / 125, 1 / 30]) { await save(picture(64
 t += 500000; await save(picture(640, 426, 40), join(sortDir, 'single_1.jpg'), t); await save(picture(640, 426, 41), join(sortDir, 'single_2.jpg'), t + 400000);
 const before = new Map([...readdirSync(cullDir).map((n) => join(cullDir, n)), ...readdirSync(sortDir).map((n) => join(sortDir, n))].map((f) => [f, digest(f)]));
 
-await step('The start page offers the three tools', async () => { await page.waitForSelector('[data-testid=tools]'); const n = await count('.tool-card'); if (n !== 3) throw new Error(`${n} cards`); await page.locator('[data-testid=tools]').scrollIntoViewIfNeeded(); await wait(400); await shot('40-home-tools'); return (await page.locator('.tool-card h3').allInnerTexts()).join(', '); });
+const switchTool = async (title, id) => { await page.locator('[data-testid=tool-switch] button').first().click(); await page.locator('.menu-item', { hasText: title }).click(); await page.waitForSelector(`[data-testid=tool-${id}]`); };
+await step('The start page offers the six tools', async () => { await page.waitForSelector('[data-testid=tools]'); const n = await count('.tool-card'); if (n !== 6) throw new Error(`${n} cards`); await page.locator('[data-testid=tools]').scrollIntoViewIfNeeded(); await wait(400); await shot('40-home-tools'); return (await page.locator('.tool-card h3').allInnerTexts()).join(', '); });
 
 // ---- pick the best
 await step('Pick the best: a folder is measured and every photograph gets a verdict with its reason', async () => {
@@ -54,6 +55,23 @@ await step('A verdict can be overruled, and the strictness slider moves the limi
   const card = page.locator('[data-testid=cull-card][data-name="A1.jpg"]'); await card.locator('.ph-choice .pill', { hasText: 'Keep' }).click(); await page.waitForFunction(() => document.querySelector('[data-testid=cull-card][data-name="A1.jpg"]').dataset.verdict === 'keep');
   const r = await card.locator('.ph-reason').innerText(); if (!/^Your choice \(suggested: reject/.test(r)) throw new Error(r);
   await card.locator('.ph-choice .pill', { hasText: 'Reject' }).click(); await page.waitForFunction(() => document.querySelector('[data-testid=cull-card][data-name="A1.jpg"]').dataset.verdict === 'reject'); return r;
+});
+await step('Compare view: two similar shots side by side at 100% with their sharpness figures; the other shots of the group can be stepped through; a verdict set there sticks', async () => {
+  await page.locator('[data-testid=cull-card][data-name="A1.jpg"] [data-testid=compare]').click(); await page.waitForSelector('[data-testid=compare-view]'); await page.waitForFunction(() => document.querySelectorAll('.cmp-img img').length === 2 && !document.querySelector('.cmp-wait'), null, { timeout: 60000 });
+  const names = await page.locator('.cmp-head b').allInnerTexts(); if (names[0] !== 'A1.jpg' || names[1] !== 'A2.jpg') throw new Error(names.join(' vs ')); // the best of its group on the right
+  const val = async (side) => Number((await text(`[data-testid=cmp-value-${side}]`)).match(/Sharpness ([\d.]+)/)[1]); const l = await val('left'), r = await val('right'); if (!(r > l)) throw new Error(`left ${l}, right ${r}`);
+  const verdict = await text('[data-testid=cmp-verdict]'); if (!/^A2\.jpg measures sharper by \d+%/.test(verdict)) throw new Error(verdict);
+  const tf = () => page.evaluate(() => [...document.querySelectorAll('.cmp-img')].map((e) => e.style.transform)); const t0 = await tf(); if (t0[0] !== t0[1] || !/scale\(1\)/.test(t0[0])) throw new Error('not at 100% together: ' + t0.join(' | '));
+  const box = await page.locator('[data-testid=cmp-right] .cmp-pane').boundingBox(); await page.mouse.move(box.x + 200, box.y + 200); await page.mouse.down(); await page.mouse.move(box.x + 120, box.y + 150, { steps: 4 }); await page.mouse.up(); await page.mouse.wheel(0, -300); await wait(150);
+  const t1 = await tf(); if (t1[0] !== t1[1] || t1[0] === t0[0] || /scale\(1\)/.test(t1[0])) throw new Error('panes did not move and zoom together: ' + t1.join(' | ')); await shot('44-compare');
+  await page.click('[data-testid=cmp-next]'); await page.waitForFunction(() => document.querySelectorAll('.cmp-head b')[1].textContent === 'A3.jpg'); await page.keyboard.press('ArrowLeft'); await page.waitForFunction(() => document.querySelectorAll('.cmp-head b')[1].textContent === 'A2.jpg');
+  await page.click('[data-testid=cmp-left-maybe]'); await page.keyboard.press('Escape'); await page.waitForSelector('[data-testid=compare-view]', { state: 'detached' }); const v = await page.locator('[data-testid=cull-card][data-name="A1.jpg"]').getAttribute('data-verdict'); if (v !== 'maybe') throw new Error(v);
+  await page.locator('[data-testid=cull-card][data-name="A1.jpg"] .ph-choice .pill', { hasText: 'Reject' }).click(); return `${verdict} Left ${l}, right ${r}.`;
+});
+await step('Kind of shoot changes the rules: as a night-sky shoot nothing is compared or rejected for being dark; back to general restores the verdicts', async () => {
+  const summary = async () => (await text('[data-testid=cull-summary]')).replace(/\s+/g, ' '); const before = await summary(); await page.locator('.tool-bar button', { hasText: 'General' }).first().click(); await page.locator('.menu-item', { hasText: 'Night sky' }).click();
+  await page.waitForFunction(() => /never compared/.test(document.querySelector('[data-testid=kind-note]').textContent)); const groups = await page.locator('[data-testid=compare]', { hasText: '·' }).count(); if (groups) throw new Error(`${groups} cards still grouped`); const night = await summary();
+  await page.locator('.tool-bar button', { hasText: 'Night sky' }).first().click(); await page.locator('.menu-item', { hasText: 'General' }).click(); await page.waitForFunction((b) => document.querySelector('[data-testid=cull-summary]').textContent.replace(/\s+/g, ' ') === b, before); return `general: ${before}; night sky: ${night}`;
 });
 await step('Copy the keepers: copies land in “StackFlow picks”, originals stay where they are', async () => {
   await clearToasts(); await page.click('[data-testid=cull-copy]'); await waitToast('copied to'); const dest = join(cullDir, 'StackFlow picks'); const got = readdirSync(dest).sort();
@@ -74,7 +92,7 @@ await step('Move the rejects: asks first; on yes they move to “Rejected by Sta
 
 // ---- sort a shoot
 await step('Sort a shoot: finds the night-sky sequence, the time-lapse, the exposure bracket and the single shots', async () => {
-  await page.locator('.tool-head .seg button', { hasText: 'Sort a shoot' }).click(); await page.waitForSelector('[data-testid=tool-sort]'); setOpen([sortDir]); await page.click('[data-testid=tool-folder]');
+  await switchTool('Sort a shoot', 'sort'); setOpen([sortDir]); await page.click('[data-testid=tool-folder]');
   await page.waitForFunction(() => document.querySelectorAll('[data-testid=series]').length >= 4, null, { timeout: 120000 }); await wait(300);
   const s = await page.evaluate(() => [...document.querySelectorAll('[data-testid=series]')].map((c) => `${c.dataset.kind}: ${c.querySelector('[data-testid=series-detail]').textContent}`));
   const want = [/^night: 8 exposures of 20 s, /, /^interval: 12 frames, one every 5 s, /, /^bracket: 3 frames from 1\/500 s to 1\/30 s$/, /^single: 2 photographs/]; want.forEach((re, i) => { if (!re.test(s[i] ?? '')) throw new Error(`${i}: ${s.join(' | ')}`); }); await shot('42-sort'); return s.join(' | ');
@@ -125,6 +143,32 @@ await step('Cancel during encoding: stops, leaves no partial file, and the video
   const prev = join(saveDir, 'Time-lapse.mp4'); const had = existsSync(prev) ? digest(prev) : null; await page.locator('.tl-side button', { hasText: 'Vertical' }).first().click(); await page.locator('.menu-item', { hasText: '4K' }).click();
   await clearToasts(); await page.click('[data-testid=tl-make]'); await page.waitForSelector('[data-testid=tl-progress]', { timeout: 30000 }); await page.click('[data-testid=tl-cancel]'); await waitToast('Cancelled\\. No video file was left behind', 60000);
   const left = readdirSync(saveDir).filter((n) => n.endsWith('.part')); if (left.length) throw new Error('partial file left: ' + left.join(',')); if (had && digest(prev) !== had) throw new Error('the earlier video was changed'); return had ? 'earlier Time-lapse.mp4 unchanged' : 'no earlier MP4 to compare (this computer wrote WebM)';
+});
+
+// ---- shoot coach, time slice, action sequence
+const coachDir = join(work, 'coach'); mkdirSync(coachDir, { recursive: true }); t = T0 + 5000000;
+for (let i = 0; i < 8; i++) { await save(picture(1200, 800, 60 + i), join(coachDir, `slow_${i}.jpg`), t, { exposure: 1 / 15, focal: 100, blur: i < 6 ? 6 : 0 }); t += 60000; }
+for (let i = 0; i < 12; i++) { await save(picture(1200, 800, 80 + i), join(coachDir, `fast_${i}.jpg`), t, { exposure: 1 / 500, focal: 100 }); t += 60000; }
+await step('Shoot coach: finds that the slow-shutter shots are the blurred ones and says so with the counts', async () => {
+  await switchTool('Shoot coach', 'coach'); setOpen([coachDir]); await page.click('[data-testid=tool-folder]'); await page.waitForSelector('[data-testid=advice]', { timeout: 120000 });
+  const titles = await page.locator('[data-testid=advice] h3').allInnerTexts(); if (titles.join('|') !== 'Camera shake at slow shutter speeds') throw new Error(titles.join('|')); const d = await text('[data-testid=advice-detail]');
+  if (!/^6 of 8 shots taken slower than 1\/focal-length are blurred, against 0 of 12 of the faster ones\. Around 100 mm, use 1\/100 s or faster/.test(d)) throw new Error(d); const facts = (await text('[data-testid=coach-facts]')).replace(/\s+/g, ' '); if (!/Photographs 20/.test(facts) || !/Sharp 14 of 20/.test(facts)) throw new Error(facts); await shot('45-coach'); return d.slice(0, 140);
+});
+const ballFrame = (cx, seed) => { const r = rng(seed); const W = 960, H = 640; const b = Buffer.alloc(W * H * 3); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 3; const ball = (x - cx) ** 2 + (y - 320) ** 2 <= 40 * 40; const g = 70 + ((x * 5 + y * 3) % 60); b[i] = ball ? 235 : g + (r() - 0.5) * 6; b[i + 1] = ball ? 70 : g + 20; b[i + 2] = ball ? 40 : 150 - g / 2; } return sharp(b, { raw: { width: W, height: H, channels: 3 } }); };
+const burstDir = join(work, 'burst'); mkdirSync(burstDir, { recursive: true }); const ballX = [100, 290, 480, 670, 860]; const burst = []; for (let i = 0; i < 5; i++) { const f = join(burstDir, `jump_${i}.jpg`); await save(ballFrame(ballX[i], 200 + i), f, T0 + 9000000 + i * 200, { exposure: 1 / 1000 }); burst.push(f); }
+const pixel = async (file, x, y) => { const { data, info } = await sharp(file).raw().toBuffer({ resolveWithObject: true }); const i = (y * info.width + x) * info.channels; return { w: info.width, h: info.height, rgb: [data[i], data[i + 1], data[i + 2]] }; };
+await step('Action sequence: five frames of a burst become one picture with the subject at all five places', async () => {
+  await switchTool('Action sequence', 'action'); setOpen(burst); await page.locator('.tool-source .btn', { hasText: 'Choose photographs' }).click(); await page.waitForFunction(() => /^5 frames/.test(document.querySelector('[data-testid=make-summary]')?.textContent ?? '') && !document.querySelector('[data-testid=tool-progress]'), null, { timeout: 120000 });
+  await clearToasts(); await page.click('[data-testid=make-go]'); await page.waitForSelector('[data-testid=made-result]', { timeout: 120000 }); const f = join(saveDir, 'Action sequence.jpg'); const res = (await text('[data-testid=made-result]')).replace(/\s+/g, ' ');
+  if (!/found moving in 5 of 5 frames and placed 5 times/.test(res)) throw new Error(res); for (const x of ballX) { const p = await pixel(f, x, 320); if (p.w !== 960 || p.h !== 640 || p.rgb[0] < 200 || p.rgb[1] > 120) throw new Error(`no subject at x=${x}: ${p.rgb}`); }
+  const bg = await pixel(f, 480, 100); if (bg.rgb[0] > 160) throw new Error('background changed: ' + bg.rgb); await page.waitForSelector('[data-testid=made-view]', { timeout: 30000 }); await shot('46-action'); return res;
+});
+await step('Time slice: twelve frames become one picture whose bands come from successive frames', async () => {
+  await switchTool('Time slice', 'slice'); setOpen(lapse); await page.locator('.tool-source .btn', { hasText: 'Choose photographs' }).click(); await page.waitForFunction(() => /^12 frames/.test(document.querySelector('[data-testid=make-summary]')?.textContent ?? '') && !document.querySelector('[data-testid=tool-progress]'), null, { timeout: 120000 });
+  await clearToasts(); await page.click('[data-testid=make-go]'); await page.waitForSelector('[data-testid=made-result]', { timeout: 120000 }); const f = join(saveDir, 'Time slice.jpg'); const res = (await text('[data-testid=made-result]')).replace(/\s+/g, ' '); if (!/960 × 540, 12 slices from 12 frames/.test(res)) throw new Error(res);
+  // band 5 (x 400..480) comes from frame 5, which was written 25% brighter than the others
+  const col = async (x) => { let s = 0; for (const y of [60, 200, 340, 480]) { const p = await pixel(f, x, y); s += p.rgb[0] + p.rgb[1] + p.rgb[2]; } return s / 12; }; const { data: d5 } = await sharp(lapse[5]).raw().toBuffer({ resolveWithObject: true }); const { data: d4 } = await sharp(lapse[4]).raw().toBuffer({ resolveWithObject: true });
+  const src = (d, x) => { let s = 0; for (const y of [60, 200, 340, 480]) { const i = (y * 960 + x) * 3; s += d[i] + d[i + 1] + d[i + 2]; } return s / 12; }; if (Math.abs((await col(440)) - src(d5, 440)) > 4) throw new Error(`band 5 is not from frame 5: ${await col(440)} vs ${src(d5, 440)}`); if (Math.abs((await col(360)) - src(d4, 360)) > 4) throw new Error('band 4 is not from frame 4'); await shot('47-slice'); return res;
 });
 
 await app.close();

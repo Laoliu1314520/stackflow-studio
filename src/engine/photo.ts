@@ -4,6 +4,7 @@
 // photograph or beside it.
 import type { PhotoMetrics } from '../shared/tools';
 import { quickselect, type Img } from './image';
+import { findFaces } from './faces';
 
 /** Display-like brightness (gamma 2.2) of a linear image, one value per pixel. */
 function gammaLuma(img: Img): Float32Array {
@@ -47,13 +48,25 @@ export function photoMetrics(img: Img): PhotoMetrics {
   const n1 = 4 * N * s2, n2 = (N * s2) / 4, n4 = (N * s2) / 64; // what pure noise adds to a tile at each size
   // The tiles with the most fine detail are where the picture is sharpest (the noise is the same everywhere, so it does not decide the
   // ranking). Over the best tenth of the tiles, the energies are summed before the ratio is taken: strong edges count for more than faint ones.
-  let noiseShare = 0;
+  let noiseShare = 0; let topTiles: number[] = [];
   const ratio = (num: Float32Array, nn: number, den: Float32Array, nd: number): number => {
     const idx: number[] = []; for (let t = 0; t < tw * th; t++) if (den[t] - nd > Math.max(6 * nd, 1e-6 * N)) idx.push(t); if (!idx.length) return 0;
     idx.sort((a, b) => num[b] - num[a]); const k = Math.max(Math.min(4, idx.length), Math.round(idx.length * 0.1)); let a = 0, b = 0; let raw = 0; for (let q = 0; q < k; q++) { a += Math.max(0, num[idx[q]] - nn); b += den[idx[q]] - nd; raw += num[idx[q]]; }
-    noiseShare = raw > 0 ? Math.min(1, (k * nn) / raw) : 1; return b > 0 ? a / b : 0;
+    noiseShare = raw > 0 ? Math.min(1, (k * nn) / raw) : 1; topTiles = idx.slice(0, k); return b > 0 ? a / b : 0;
   };
-  const fine = ratio(e1, n1, e2, n2), sharp = ratio(e2, n2, e4, n4); // (noiseShare is left at the value for `sharp`)
+  const fine = ratio(e1, n1, e2, n2), sharp = ratio(e2, n2, e4, n4); // (noiseShare and topTiles are left at the values for `sharp`)
+  // Where the picture is sharpest (centre of the sharpest tiles), as a place to look at when two shots are compared.
+  let fx = 0, fy = 0; for (const t of topTiles) { fx += ((t % tw) + 0.5) * T; fy += (Math.floor(t / tw) + 0.5) * T; } let focus: [number, number] = topTiles.length ? [fx / topTiles.length / w, fy / topTiles.length / h] : [0.5, 0.5];
+  // The same measure over everything that has detail, not just the sharpest tenth: for a landscape, front to back.
+  let ea = 0, eb = 0; for (let t = 0; t < tw * th; t++) { const d = e4[t] - n4; if (d <= Math.max(6 * n4, 1e-6 * N)) continue; ea += Math.max(0, e2[t] - n2); eb += d; } const even = eb > 0 ? ea / eb : 0;
+  // Faces, found on a copy at most 1024 pixels wide, and the same sharpness measure inside the larger ones.
+  const f = Math.max(1, Math.ceil(Math.max(w, h) / 1024)), sw = Math.floor(w / f), sh = Math.floor(h / f); const small = new Uint8Array(sw * sh);
+  for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) { let s = 0; for (let yy = 0; yy < f; yy++) for (let xx = 0; xx < f; xx++) s += g[(y * f + yy) * w + x * f + xx]; small[y * sw + x] = Math.min(255, Math.round((255 * s) / (f * f))); }
+  const found = findFaces(small, sw, sh).map((q) => ({ x: q.x * f, y: q.y * f, size: q.size * f })); const main = found.filter((q) => q.size >= 0.6 * found[0].size);
+  let a1 = 0, a2 = 0, a4 = 0;
+  for (const q of main) { const x0 = Math.max(0, Math.floor((q.x - q.size / 2) / T)), x1 = Math.min(tw - 1, Math.floor((q.x + q.size / 2) / T)), y0 = Math.max(0, Math.floor((q.y - q.size / 2) / T)), y1 = Math.min(th - 1, Math.floor((q.y + q.size / 2) / T)); for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) { const t = ty * tw + tx; a1 += Math.max(0, e1[t] - n1); a2 += Math.max(0, e2[t] - n2); a4 += Math.max(0, e4[t] - n4); } }
+  const faces = found.length ? { faces: found.length, faceSharp: a4 > 0 ? a2 / a4 : 0, faceFine: a2 > 0 ? a1 / a2 : 0, faceSize: found[0].size / Math.max(w, h), faceBoxes: found.slice(0, 8).map((q) => [q.x / w, q.y / h, q.size / w] as [number, number, number]) } : { faces: 0 };
+  if (found.length) focus = [found[0].x / w, found[0].y / h];
   // Exposure. "Burnt out" is pure white in the picture itself; "black" is below what a screen shows as detail.
   const { c, data } = img; let blown = 0, black = 0; const lv = new Float32Array(Math.ceil((w * h) / 7) + 1); let k = 0;
   for (let i = 0, px = w * h; i < px; i++) { const r = data[i * c], gg = c >= 3 ? data[i * c + 1] : r, b = c >= 3 ? data[i * c + 2] : r; if (r >= 0.985 && gg >= 0.985 && b >= 0.985) blown++; if (g[i] <= 0.035) black++; if (i % 7 === 0) lv[k++] = g[i]; }
@@ -61,7 +74,7 @@ export function photoMetrics(img: Img): PhotoMetrics {
   const cell = (cx: number, cy: number) => { const x0 = Math.floor((cx * w) / 9), x1 = Math.max(x0 + 1, Math.floor(((cx + 1) * w) / 9)), y0 = Math.floor((cy * h) / 8), y1 = Math.max(y0 + 1, Math.floor(((cy + 1) * h) / 8)); let s = 0; for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) s += g[y * w + x]; return s / (Math.ceil((y1 - y0) / 2) * Math.ceil((x1 - x0) / 2)); };
   let hash = '';
   for (let cy = 0; cy < 8; cy++) { let byte = 0; let prev = cell(0, cy); for (let cx = 1; cx < 9; cx++) { const v = cell(cx, cy); byte = (byte << 1) | (prev > v ? 1 : 0); prev = v; } hash += byte.toString(16).padStart(2, '0'); }
-  return { sharp, fine, blown: blown / (w * h), black: black / (w * h), level: k ? quickselect(lv, k >> 1, k) : 0, noise: sigma, noiseShare, hash };
+  return { sharp, fine, blown: blown / (w * h), black: black / (w * h), level: k ? quickselect(lv, k >> 1, k) : 0, noise: sigma, noiseShare, hash, even, focus, ...faces };
 }
 
 /**

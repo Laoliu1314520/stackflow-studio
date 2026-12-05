@@ -23,6 +23,8 @@ The LGPL components (libvips, LibRaw) are used unmodified and as separate files 
 
 ## Used only to build and test
 
+pico face detector cascade “facefinder” by Nenad Markuš (MIT), embedded in the engine and evaluated by code written for this program after his published method.
+
 mp4-muxer 5.2.2 (MIT) and webm-muxer 5.1.4 (MIT), by Vanilagy, write the MP4 and WebM files of the time-lapse tool; the video itself is encoded by the encoder built into Electron's browser engine.
 
 esbuild 0.28.2 (MIT), Vite 8.4.1 (MIT), Vitest 5.1.2 (MIT), TypeScript 7.0.2 (Apache-2.0), playwright-core 1.65.2 (Apache-2.0), resedit 3.1.1 (MIT), NSIS 3.09 (zlib/libpng licence, per the NSIS project), 7-Zip (LGPL, per the 7-Zip project).

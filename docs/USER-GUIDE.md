@@ -62,7 +62,7 @@ What counts as a trail:
 
 What does not count: wisps and edges of drifting cloud (soft, wide), a roofline or ridge against a sky that changed brightness, leaves moving in the wind, and anything that sits on a patch of sky that itself changed between frames.
 
-How good it is, measured on real photographs with every streak marked by hand (details in the test report): about two thirds of all marked streaks are found, including many that are hard to see; every one of those frames was flagged, because each had several. Streaks shorter than about 1% of the frame width, and very faint ones, are usually missed. On a cloudy real sequence, all seven frames in which an aircraft could be seen were flagged, and so were five of the other twenty-five (three show a thin bright line near the horizon that may be real; two are false alarms). So: expect nearly every frame with a visible aircraft to be caught, expect a stray false alarm in cloud, and look through the *Artifacts* tab before a stack that matters.
+How good it is, measured on real photographs with every streak marked by hand (details in the test report): about seven in ten of all marked streaks are found, including many that are hard to see; every one of those frames was flagged, because each had several. Streaks shorter than about 1% of the frame width, and very faint ones, are usually missed. On a cloudy real sequence, all seven frames in which an aircraft could be seen were flagged, and so were three of the other twenty-five (they show a thin bright line near the horizon that may be real). So: expect nearly every frame with a visible aircraft to be caught, expect a stray false alarm in cloud, and look through the *Artifacts* tab before a stack that matters.
 
 - The Stack tab says how many frames have a trail. The library shows the reason on each of them, and the *Artifacts* tab lists every trail, before anything is stacked.
 - **Star Trails** lets you choose what happens to those exposures:
@@ -196,15 +196,23 @@ The start page has three tools below the workspaces. They work on ordinary photo
 
 ### Pick the best
 
-Choose a folder from a shoot. Each photograph is measured (raw files by the preview the camera stored inside them) and gets a verdict with the reason:
+Choose a folder from a shoot and say what **kind of shoot** it was. Each photograph is measured (raw files by the preview the camera stored inside them) and gets a verdict with the reason, and a bar that shows its sharpness figure (1 is fully blurred, 2 or more is crisp) and what it was measured on.
+
+| Kind of shoot | What changes |
+|---|---|
+| General | Sharpness of the sharpest part of the picture. Shots of one scene taken within half a minute are compared. |
+| Sports and action | A burst is compared frame against frame (within 4 seconds, even when the subject has moved). Where a face is visible the face must be sharp. Stricter about blur. |
+| Events and people | Where faces look toward the camera, sharpness is judged **on the faces**, not on the background; a picture focused on the wall behind someone is rejected. Among similar shots the one with the sharpest faces wins. |
+| Landscape | Sharpness is judged over the whole picture, front to back. A burnt-out sky counts from 4% of the frame. Re-takes within three minutes are compared. |
+| Night sky | Dark and noisy pictures are expected and kept. The frames of a sequence are never compared with each other, so a star-trail run is not thinned out. |
 
 - **Keep**: sharp; or the sharpest of several similar shots.
 - **Maybe**: slightly soft, nearly as sharp as the best of its group, a large burnt-out area, or too noisy for its sharpness to be judged.
-- **Reject**: nothing in the picture is sharp, most of it is pure white or black, or it is clearly softer than another shot of the same scene.
+- **Reject**: blurred, mostly pure white or black, or clearly softer than another shot of the same scene.
 
-Shots count as "the same scene" when they look alike and were taken within half a minute of each other. The *How strict* slider moves the limits. Click Keep, Maybe or Reject on any card to overrule the suggestion.
+**Compare** on a card opens two photographs side by side at 100%, placed on the faces or on the sharpest part. Scroll to zoom and drag to move: both sides move together, so you look at the same spot in both. The line at the top says which measures sharper and by how much. *Previous* and *Next* (or the arrow keys) step through the other shots of the group; Keep, Maybe and Reject under each picture set its verdict.
 
-What is judged: sharpness of the sharpest part of the picture, burnt-out and black areas, and which of several similar shots is sharpest. What is **not** judged: faces, closed eyes, expression, composition, or whether the sharp part is the part you wanted. Treat the result as a first pass that removes the obvious failures.
+Faces are found when they look toward the camera and are larger than about one twenty-fifth of the picture; profiles, faces turned away, and faces behind helmets or masks are not found, and such pictures are judged as whole pictures. **Closed eyes, expression and composition are not judged.** Treat the result as a first pass that removes the failures and orders the rest.
 
 Then, if you want:
 
@@ -234,6 +242,28 @@ Choose the frames of a sequence (or press *Make a time-lapse* on a series in Sor
 - **Star trails in the video**: *Growing* keeps the brightest of all frames so far, so the trails grow as the video plays; *Comet* lets older light fade, so each star draws a short tail.
 
 The video is an MP4 file (H.264) when the computer can encode that, otherwise a WebM file (VP9); the result line says which. Frames are taken from the previews inside raw files, and the adjustments of a stacking project are not applied. There is no sound track.
+
+### Shoot coach
+
+Choose the folder of a finished shoot. The coach counts which settings went with the pictures that failed and says what to change next time, for example: *"9 of 12 shots taken slower than 1/focal-length are blurred, against 2 of 30 of the faster ones. Around 200 mm, use 1/200 s or faster."* It looks for camera shake at slow shutter speeds, missed focus, focus that landed beside the faces, burnt-out highlights, very dark pictures and heavy noise. It says nothing when the numbers are too thin, and it cannot know what you intended: a deliberate blur is counted like an accident.
+
+### Time slice
+
+Choose the frames of a sequence taken from one spot while the light changed (a sunset, dusk over a city). The picture is cut into bands and each band comes from a later frame, so the day passes across one image. Choose the number of slices and the direction in which time runs. The result is a JPEG the size of the frames.
+
+### Action sequence
+
+Choose the frames of a burst taken without moving the camera (a jump, a trick, a dive). The moving subject is found in each frame and placed into the first frame, once per frame; frames in which it would cover an earlier position are left out. It needs a subject that is in a different place in most frames and a camera that stayed put (a tripod, or very steady hands); with a moving camera the result is wrong.
+
+Time slice and Action sequence take raw files by the full-size picture the camera stored inside them.
+
+## Selecting frames in the library
+
+In a project, Shift-click selects a range of frames, Ctrl-click adds or removes one, and Ctrl+A selects everything the list is showing (choose *Accepted* first to get only those). *Select frames without trails* selects every frame in which no trail was found. *Copy to a folder* copies the selection into a folder named *StackFlow selection* beside the originals; nothing is moved or changed.
+
+## How much of the computer it uses
+
+*Settings > Processing > Use of this computer*: **Low** uses a quarter of the processor, **Medium** (the default) half, **High** all threads but one. Processing always runs at low priority, so other programs get the processor first, and the worker threads are shut down after 15 seconds without work, which gives their memory back.
 
 ## What this version does not do
 

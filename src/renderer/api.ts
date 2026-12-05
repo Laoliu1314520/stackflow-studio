@@ -12,7 +12,7 @@ export interface SfApi {
   ask(o: { message: string; detail?: string; buttons: string[]; cancelId: number }): Promise<number>; setDirty(d: boolean): Promise<void>; closeNow(): Promise<void>; onRequestClose(cb: () => void): void;
   autosaveWrite(id: string, json: string): Promise<boolean>; autosaveList(): Promise<AutosaveEntry[]>; autosaveRead(id: string): Promise<{ project: Project; path: string | null; savedAt: number } | null>; autosaveClear(id: string): Promise<void>;
   cacheInfo(): Promise<{ bytes: number; files: number; path: string }>; cacheClear(): Promise<{ bytes: number; files: number }>; writeText(path: string, text: string): Promise<boolean>; notify(title: string, body: string): Promise<boolean>; openGuide(): Promise<boolean>; versions(): Promise<{ app: string; electron: string; chrome: string; node: string; os: string; arch: string }>;
-  toolsApply(req: object): Promise<{ done: number; skipped: number; failed: number; dest: string | null; firstError?: string }>; videoOpen(path: string): Promise<number>; videoWrite(id: number, position: number, data: Uint8Array): Promise<boolean>; videoClose(id: number, keep: boolean): Promise<number>;
+  toolsApply(req: object): Promise<{ done: number; skipped: number; failed: number; ok: string[]; dest: string | null; firstError?: string }>; videoOpen(path: string): Promise<number>; videoWrite(id: number, position: number, data: Uint8Array): Promise<boolean>; videoClose(id: number, keep: boolean): Promise<number>;
   onEngineDown(cb: () => void): void; onOpenProject(cb: (p: string) => void): void;
 }
 export interface AutosaveEntry { id: string; name: string; mode: Mode; frames: number; path: string | null; savedAt: number }
@@ -45,6 +45,9 @@ class EngineClient {
   cancel = () => this.call('cancel');
   scanTrails = (p: { frames: { id: string; path: string }[]; sigma: number; minLength: number; key: string; disabled?: string[] }) => this.call<{ state: 'done' | 'cancelled'; scanned: number; withTrails: number }>('scanTrails', p); cancelScan = () => this.call('cancelScan');
   photoScan = (p: { items: { id: string; path: string }[]; key: string }) => this.call<{ state: 'done' | 'cancelled'; done: number; failed: number }>('photoScan', p); cancelPhotoScan = () => this.call('cancelPhotoScan');
+  timeSlice = (p: { paths: string[]; slices: number; direction: 'right' | 'left' | 'down' | 'up'; out: string }) => this.call<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; slices: number }>('timeSlice', p);
+  actionSequence = (p: { paths: string[]; out: string }) => this.call<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; used: number; of: number; moved: number }>('actionSequence', p); cancelMake = () => this.call('cancelMake');
+  photoPreview = (p: { path: string }) => this.call<{ path: string; width: number; height: number }>('photoPreview', p);
   videoFrame = (p: { path: string; width: number; height: number; gain: number }) => this.call<{ data: ArrayBuffer }>('videoFrame', p); cancelVideo = () => this.call('cancelVideo');
   openView = (src: string, path?: string) => this.call<ViewInfo>('openView', { src, path });
   tile = (src: string, level: number, tx: number, ty: number, path?: string) => this.call<{ width: number; height: number; data: ArrayBuffer }>('tile', { src, level, tx, ty, path });

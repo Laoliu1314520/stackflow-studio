@@ -1,19 +1,22 @@
 // The tools beside the three stacking workspaces: pick the best shots, sort a shoot into its series, make a time-lapse.
 // The measurements come from the engine, the decisions from shared/tools.ts; this file is the three screens and their state.
 import { motion } from 'motion/react';
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { create } from 'zustand';
 import type { Mode } from '../shared/types';
-import { cull, deflickerGains, findSeries, isRawPath, LABEL, TIMELAPSE_DEFAULTS, VIDEO_SIZES, type Photo, type Pick, type Series, type TimelapseSettings, type TrailEffect, type Verdict, type VideoSize } from '../shared/tools';
+import { coach, cull, deflickerGains, findSeries, isRawPath, LABEL, SHOOT_KINDS, TIMELAPSE_DEFAULTS, VIDEO_SIZES, type Photo, type Pick, type Series, type ShootKind, type TimelapseSettings, type TrailEffect, type Verdict, type VideoSize } from '../shared/tools';
 import { engine, mediaUrl, sf } from './api';
 import { AnimatedSegmentedControl, GlassCard, GlassDropdown, GlassProgressBar, GlassSlider, GlassToggle, LiquidGlassButton } from './glass';
 import { useApp } from './store';
 import { encodeVideo, pickFormat } from './video';
 
-export type Tool = 'cull' | 'sort' | 'timelapse';
+export type Tool = 'cull' | 'sort' | 'timelapse' | 'coach' | 'slice' | 'action';
 export const TOOLS: Record<Tool, { title: string; blurb: string; lead: string }> = {
   cull: { title: 'Pick the best', blurb: 'Finds the blurred and burnt-out shots, and the sharpest of every group of similar ones.', lead: 'Choose a folder from a shoot. Every photograph is measured for sharpness and exposure, shots of the same scene are compared, and each gets a verdict with the reason. You can overrule any of them before anything happens to a file.' },
   sort: { title: 'Sort a shoot', blurb: 'Finds the star-trail runs, time-lapses, bursts and brackets in a card full of files.', lead: 'Choose the folder you copied from the card. The capture times and settings show which files belong together; each series can be opened in the right workspace or copied into a folder of its own.' },
+  coach: { title: 'Shoot coach', blurb: 'Reads a finished shoot and tells you which settings went with the shots that failed.', lead: 'Choose the folder of a shoot. The coach counts which shutter speeds, focus results and exposures went with the pictures that did not work, and says what to change next time. Every statement is a count over your own photographs.' },
+  slice: { title: 'Time slice', blurb: 'One picture that runs through time: each band comes from a later frame of a sequence.', lead: 'Choose the frames of a sequence taken from one spot (a sunset, dusk over a city, a tide). The picture is cut into bands, and each band is taken from a later frame, so day turns to night across a single image.' },
+  action: { title: 'Action sequence', blurb: 'A burst becomes one picture with the moving subject at every stage of the move.', lead: 'Choose the frames of a burst taken without moving the camera (a jump, a skateboard trick, a dive). The moving subject is found in each frame and placed into one picture, once per frame.' },
   timelapse: { title: 'Make a time-lapse', blurb: 'Turns a sequence into a video, with the flicker taken out and star trails that grow if you like.', lead: 'Choose the frames of a sequence. They are played in the order they were taken; frames that are brighter or darker than their neighbours are evened out.' },
 };
 const dirOf = (p: string) => p.slice(0, Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'))); const sepOf = (p: string) => (p.includes('\\') ? '\\' : '/'); const baseOf = (p: string) => p.slice(Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\')) + 1);
@@ -22,30 +25,31 @@ const byTime = (a: Photo, b: Photo) => (a.meta?.time ?? Infinity) - (b.meta?.tim
 interface VideoResult { path: string; bytes: number; frames: number; seconds: number; width: number; height: number; fps: number; format: string }
 interface ToolsState {
   tool: Tool; photos: Photo[]; key: string; progress: { done: number; total: number } | null; failed: number;
-  strictness: number; override: Record<string, Verdict>; filter: 'all' | Verdict;
+  strictness: number; kind: ShootKind; override: Record<string, Verdict>; filter: 'all' | Verdict; compare: { a: string; b: string } | null; big: Record<string, { path: string; width: number; height: number }>;
+  slices: number; sliceDir: 'right' | 'left' | 'down' | 'up'; make: { done: number; total: number; label: string } | null; made: { path: string; text: string; view?: string } | null;
   tl: TimelapseSettings; video: { done: number; total: number } | null; videoResult: VideoResult | null; previewTick: number;
   open(tool: Tool, paths?: string[]): Promise<void>; choose(kind: 'folder' | 'files'): Promise<void>; load(paths: string[]): Promise<void>; clear(): void;
   setOverride(id: string, v: Verdict | null): void; set(p: Partial<ToolsState>): void;
   copyKeepers(): Promise<void>; moveRejects(): Promise<void>; writeLabels(): Promise<void>; copySeries(s: Series): Promise<void>; openIn(mode: Mode, s: Series): Promise<void>;
-  makeVideo(): Promise<void>; cancelVideo(): void;
+  makeVideo(): Promise<void>; cancelVideo(): void; openCompare(id: string): void; loadBig(id: string): Promise<void>; makePicture(kind: 'slice' | 'action'): Promise<void>; cancelMake(): void;
 }
 let seq = 0; let stopVideo = false; const preview: { data: Uint8ClampedArray | null; w: number; h: number } = { data: null, w: 0, h: 0 };
 const toast = (kind: 'info' | 'success' | 'warn' | 'error', text: string, action?: { label: string; run: () => void }) => useApp.getState().toast(kind, text, action);
 const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 
 export const useTools = create<ToolsState>((set, get) => ({
-  tool: 'cull', photos: [], key: '', progress: null, failed: 0, strictness: 0.5, override: {}, filter: 'all', tl: { ...TIMELAPSE_DEFAULTS }, video: null, videoResult: null, previewTick: 0,
+  tool: 'cull', photos: [], key: '', progress: null, failed: 0, strictness: 0.5, kind: 'general', override: {}, filter: 'all', compare: null, big: {}, slices: 24, sliceDir: 'right', make: null, made: null, tl: { ...TIMELAPSE_DEFAULTS }, video: null, videoResult: null, previewTick: 0,
   set: (p) => set(p),
-  async open(tool, paths) { set({ tool, videoResult: null, filter: 'all' }); useApp.getState().set({ view: 'tools' }); if (paths) await get().load(paths); },
+  async open(tool, paths) { set({ tool, videoResult: null, made: null, compare: null, filter: 'all' }); useApp.getState().set({ view: 'tools' }); if (paths) await get().load(paths); },
   async choose(kind) { const picked = kind === 'folder' ? await sf.openFolder() : await sf.openImages('Choose photographs'); if (picked.length) await get().load(await sf.expandPaths(picked)); },
   async load(paths) {
     const key = `scan${++seq}`; const photos: Photo[] = paths.map((path, i) => ({ id: `${key}-${i}`, path, name: baseOf(path) }));
-    set({ photos, key, progress: paths.length ? { done: 0, total: paths.length } : null, failed: 0, override: {}, videoResult: null });
+    set({ photos, key, progress: paths.length ? { done: 0, total: paths.length } : null, failed: 0, override: {}, videoResult: null, made: null, compare: null });
     if (!paths.length) return;
     try { const r = await engine.photoScan({ items: photos.map(({ id, path }) => ({ id, path })), key }); if (get().key === key) { set({ progress: null, failed: r.failed }); if (r.failed) toast('warn', `${plural(r.failed, 'file')} could not be read and ${r.failed === 1 ? 'is' : 'are'} marked in the list.`); } }
     catch (e: any) { if (get().key === key) { set({ progress: null }); toast('error', `The photographs could not be measured: ${e?.message ?? e}`); } }
   },
-  clear() { void engine.cancelPhotoScan(); set({ photos: [], key: '', progress: null, override: {}, videoResult: null }); },
+  clear() { void engine.cancelPhotoScan(); set({ photos: [], key: '', progress: null, override: {}, videoResult: null, made: null, compare: null }); },
   setOverride(id, v) { const o = { ...get().override }; if (v) o[id] = v; else delete o[id]; set({ override: o }); },
 
   async copyKeepers() {
@@ -57,7 +61,7 @@ export const useTools = create<ToolsState>((set, get) => ({
     const rej = decided(get()).filter((d) => d.verdict === 'reject').map((d) => d.photo); if (!rej.length) return;
     const ok = await sf.ask({ message: `Move ${plural(rej.length, 'rejected photograph')} into a subfolder?`, detail: 'They are moved into a folder named “Rejected by StackFlow” beside where they are now. Nothing is deleted: to undo, move them back.', buttons: ['Move them', 'Cancel'], cancelId: 1 }); if (ok !== 0) return;
     const r = await sf.toolsApply({ action: 'move', files: rej.map((p) => p.path), folderName: 'Rejected by StackFlow' });
-    const gone = new Set(rej.map((p) => p.id)); if (r.done) set({ photos: get().photos.filter((p) => !gone.has(p.id) || false) });
+    const gone = new Set(r.ok); if (r.done) set({ photos: get().photos.filter((p) => !gone.has(p.path)) }); // only the ones that really moved leave the list
     toast(r.failed ? 'warn' : 'success', `${plural(r.done, 'photograph')} moved to “Rejected by StackFlow”. Nothing was deleted.${r.skipped ? ` ${r.skipped} left in place (a file of that name was already there).` : ''}${r.failed ? ` ${r.failed} could not be moved: ${r.firstError}` : ''}`, r.dest ? { label: 'Show the folder', run: () => void sf.showInFolder(r.dest!) } : undefined);
   },
   async writeLabels() {
@@ -96,14 +100,39 @@ export const useTools = create<ToolsState>((set, get) => ({
     finally { set({ video: null }); }
   },
   cancelVideo() { stopVideo = true; void engine.cancelVideo(); },
+  // Compare a photograph with the best other shot of its group (or, when it stands alone, with its neighbour in time).
+  openCompare(id) {
+    const all = decided(get()); const me = all.find((d) => d.id === id); if (!me || all.length < 2) return; const mates = all.filter((d) => d.group === me.group && d.id !== id);
+    const order = all.slice().sort((x, y) => byTime(x.photo, y.photo)); const i = order.findIndex((d) => d.id === id); const other = mates.find((d) => d.best) ?? mates.sort((x, y) => y.value - x.value)[0] ?? order[i + 1] ?? order[i - 1];
+    set({ compare: { a: id, b: other.id } }); void get().loadBig(id); void get().loadBig(other.id);
+  },
+  async loadBig(id) { if (get().big[id]) return; const p = get().photos.find((x) => x.id === id); if (!p || p.error) return; try { const r = await engine.photoPreview({ path: p.path }); set({ big: { ...get().big, [id]: r } }); } catch { /* the small picture stays */ } },
+  async makePicture(kind) {
+    const frames = get().photos.filter((p) => !p.error).sort(byTime); if (frames.length < (kind === 'slice' ? 2 : 3) || get().make) return;
+    const path = await sf.save({ title: kind === 'slice' ? 'Save the time slice' : 'Save the action sequence', defaultName: kind === 'slice' ? 'Time slice.jpg' : 'Action sequence.jpg', ext: 'jpg', label: 'JPEG picture' }); if (!path) return;
+    set({ make: { done: 0, total: 1, label: 'Starting' }, made: null });
+    try {
+      const mb = (b: number) => `${(b / 1048576).toFixed(1)} MB`;
+      if (kind === 'slice') { const r = await engine.timeSlice({ paths: frames.map((p) => p.path), slices: get().slices, direction: get().sliceDir, out: path }); if (r.state !== 'done') { toast('info', 'Cancelled. No picture was saved.'); return; }
+        set({ made: { path, text: `Saved ${baseOf(path)}: ${r.width} × ${r.height}, ${r.slices} slices from ${frames.length} frames, ${mb(r.bytes)}.` } }); }
+      else { const r = await engine.actionSequence({ paths: frames.map((p) => p.path), out: path }); if (r.state !== 'done') { toast('info', 'Cancelled. No picture was saved.'); return; }
+        set({ made: { path, text: `Saved ${baseOf(path)}: ${r.width} × ${r.height}, ${mb(r.bytes)}. The subject was found moving in ${r.moved} of ${r.of} frames and placed ${r.used} time${r.used === 1 ? '' : 's'}${r.used < r.moved ? ' (frames where it would have covered an earlier position were left out)' : ''}.` } });
+        if (r.used < 2) toast('warn', 'Nothing was found moving from frame to frame, so the picture is just the first frame. This needs a subject that changes place and a camera that does not.'); }
+      toast('success', `Saved ${baseOf(path)}`, { label: 'Show in folder', run: () => void sf.showInFolder(path) });
+      try { const v = await engine.photoPreview({ path }); if (get().made?.path === path) set({ made: { ...get().made!, view: v.path } }); } catch { /* no preview */ }
+    } catch (e: any) { toast('error', `The picture could not be made: ${e?.message ?? e}`); }
+    finally { set({ make: null }); }
+  },
+  cancelMake() { void engine.cancelMake(); },
 }));
 engine.on('photo', (d: { key: string; id: string; patch: Partial<Photo> }) => { const s = useTools.getState(); if (d.key !== s.key) return; useTools.setState({ photos: s.photos.map((p) => (p.id === d.id ? { ...p, ...d.patch } : p)) }); });
+engine.on('makeProgress', (d: { done: number; total: number; label: string }) => { if (useTools.getState().make) useTools.setState({ make: d }); });
 engine.on('photoProgress', (d: { key: string; done: number; total: number }) => { if (d.key === useTools.getState().key && useTools.getState().progress) useTools.setState({ progress: { done: d.done, total: d.total } }); });
 
 interface Decided extends Pick { photo: Photo; yours: boolean }
 /** The verdicts as they stand: the automatic ones, with the user's own choices on top. */
-function decided(s: Pick_<ToolsState, 'photos' | 'strictness' | 'override'>): Decided[] {
-  const picks = cull(s.photos, { strictness: s.strictness }); return s.photos.map((photo, i) => { const mine = s.override[photo.id]; return { ...picks[i], photo, yours: !!mine && mine !== picks[i].verdict, verdict: mine ?? picks[i].verdict, reason: mine && mine !== picks[i].verdict ? `Your choice (suggested: ${picks[i].verdict}, ${picks[i].reason.charAt(0).toLowerCase()}${picks[i].reason.slice(1)})` : picks[i].reason }; });
+function decided(s: Pick_<ToolsState, 'photos' | 'strictness' | 'override' | 'kind'>): Decided[] {
+  const picks = cull(s.photos, { strictness: s.strictness, kind: s.kind }); return s.photos.map((photo, i) => { const mine = s.override[photo.id]; return { ...picks[i], photo, yours: !!mine && mine !== picks[i].verdict, verdict: mine ?? picks[i].verdict, reason: mine && mine !== picks[i].verdict ? `Your choice (suggested: ${picks[i].verdict}, ${picks[i].reason.charAt(0).toLowerCase()}${picks[i].reason.slice(1)})` : picks[i].reason }; });
 }
 type Pick_<T, K extends keyof T> = { [P in K]: T[P] };
 const VERDICT: Record<Verdict, { label: string; cls: string }> = { keep: { label: 'Keep', cls: 'ok' }, maybe: { label: 'Maybe', cls: 'warn' }, reject: { label: 'Reject', cls: 'err' } };
@@ -122,7 +151,7 @@ const Measuring = () => { const p = useTools((s) => s.progress); return p ? <div
 const Thumb = ({ p }: { p: Photo }) => <div className="ph-thumb">{p.thumb ? <img src={mediaUrl(p.thumb)} alt="" draggable={false} loading="lazy" /> : <span className="hint">{p.error ? 'Unreadable' : 'Measuring'}</span>}</div>;
 
 function CullTool() {
-  const t = useTools(); const all = useMemo(() => decided(t), [t.photos, t.strictness, t.override]); const n = (v: Verdict) => all.filter((d) => d.verdict === v).length;
+  const t = useTools(); const all = useMemo(() => decided(t), [t.photos, t.strictness, t.override, t.kind]); const n = (v: Verdict) => all.filter((d) => d.verdict === v).length;
   const shown = (t.filter === 'all' ? all : all.filter((d) => d.verdict === t.filter)).slice().sort((a, b) => a.group - b.group || byTime(a.photo, b.photo)); const busy = !!t.progress; const raws = t.photos.filter((p) => isRawPath(p.path)).length;
   return (<>
     <Source empty="Drop a folder here, or choose one. Raw files and JPEGs both work; raw files are judged by the preview the camera stored inside them." />
@@ -130,19 +159,22 @@ function CullTool() {
     {t.photos.length > 0 && <>
       <GlassCard flat className="tool-bar">
         <div className="tool-count num" data-testid="cull-summary"><b>{n('keep')}</b> keep<span> · </span><b>{n('maybe')}</b> maybe<span> · </span><b>{n('reject')}</b> reject</div>
+        <div style={{ width: 230 }}><GlassDropdown label="Kind of shoot" value={t.kind} onChange={(v: ShootKind) => t.set({ kind: v })} options={(Object.keys(SHOOT_KINDS) as ShootKind[]).map((k) => ({ value: k, label: SHOOT_KINDS[k].label }))} /></div>
         <AnimatedSegmentedControl label="Show" value={t.filter} onChange={(v) => t.set({ filter: v })} options={[{ value: 'all', label: 'All' }, { value: 'keep', label: 'Keep' }, { value: 'maybe', label: 'Maybe' }, { value: 'reject', label: 'Reject' }]} />
         <div style={{ width: 250 }}><GlassSlider label="How strict" value={t.strictness} min={0} max={1} step={0.05} defaultValue={0.5} format={(v) => (v < 0.3 ? 'Lenient' : v > 0.7 ? 'Strict' : 'Balanced')} onChange={(v) => t.set({ strictness: v })} /></div>
       </GlassCard>
+      <div className="hint" data-testid="kind-note" style={{ marginTop: -8 }}>{SHOOT_KINDS[t.kind].note}</div>
       <div className="ph-grid" data-testid="cull-grid">{shown.map((d) => (
         <GlassCard flat key={d.id} className={`ph-card ${d.verdict}`} data-testid="cull-card" data-verdict={d.verdict} data-name={d.photo.name}>
           <Thumb p={d.photo} />
           <div className="ph-body"><div className="ph-name" title={d.photo.path}>{d.photo.name}</div>
             <div className="ph-reason">{d.reason}</div>
-            <div className="ph-choice" role="group" aria-label={`Verdict for ${d.photo.name}`}>{(['keep', 'maybe', 'reject'] as Verdict[]).map((v) => <button key={v} className={`pill ${d.verdict === v ? VERDICT[v].cls + ' on' : ''}`} aria-pressed={d.verdict === v} onClick={() => t.setOverride(d.id, v)}>{VERDICT[v].label}</button>)}{d.groupSize > 1 && <span className="hint num" style={{ marginLeft: 'auto' }}>Group of {d.groupSize}</span>}</div>
+            {d.value > 0 && <div className="ph-meter" title={`Sharpness ${d.value.toFixed(2)} on a scale where 1 is fully blurred and 2 or more is crisp, measured on the ${d.basis}`}><i style={{ width: `${Math.max(4, Math.min(100, ((d.value - 1) / 1.2) * 100))}%` }} /><span className="num">{d.value.toFixed(2)} · {d.basis}</span></div>}
+            <div className="ph-choice" role="group" aria-label={`Verdict for ${d.photo.name}`}>{(['keep', 'maybe', 'reject'] as Verdict[]).map((v) => <button key={v} className={`pill ${d.verdict === v ? VERDICT[v].cls + ' on' : ''}`} aria-pressed={d.verdict === v} onClick={() => t.setOverride(d.id, v)}>{VERDICT[v].label}</button>)}<button className="pill" style={{ marginLeft: 'auto' }} data-testid="compare" title={d.groupSize > 1 ? `Look at it beside the best of its ${d.groupSize} similar shots` : 'Look at it beside the next photograph'} onClick={() => t.openCompare(d.id)}>{d.groupSize > 1 ? `Compare · ${d.groupSize}` : 'Compare'}</button></div>
           </div>
         </GlassCard>))}</div>
       <GlassCard flat className="tool-actions">
-        <div className="hint" style={{ maxWidth: '64ch' }}>Judged: whether anything in the picture is sharp, how much is burnt out, and which of several similar shots is sharpest. Not judged: faces, closed eyes, expression, composition, or whether the sharp part is the part you wanted. Nothing here deletes a photograph.</div>
+        <div className="hint" style={{ maxWidth: '64ch' }}>Judged: sharpness (on the faces, where the kind of shoot says so and faces look toward the camera), burnt-out areas, and which of several similar shots is sharpest. Not judged: closed eyes, expression, composition. Nothing here deletes a photograph.</div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <LiquidGlassButton disabled={busy || raws === 0} tip={raws ? 'Writes a small .xmp file beside each raw file; Lightroom and Bridge show its colour label. Existing .xmp files are left alone.' : 'Only for raw files'} data-testid="cull-labels" onClick={() => t.writeLabels()}>Write colour labels for Lightroom</LiquidGlassButton>
           <LiquidGlassButton disabled={busy || n('reject') === 0} data-testid="cull-move" onClick={() => t.moveRejects()}>Move the rejects to a subfolder</LiquidGlassButton>
@@ -150,7 +182,52 @@ function CullTool() {
         </div>
       </GlassCard>
     </>}
+    {t.compare && <Compare all={all} />}
   </>);
+}
+
+/** Two photographs side by side, moved and zoomed together, so that the difference between two similar shots can be seen rather than guessed. */
+function Compare({ all }: { all: Decided[] }) {
+  const t = useTools(); const c = t.compare!; const A = all.find((d) => d.id === c.a), B = all.find((d) => d.id === c.b); const box = useRef<HTMLDivElement>(null); const [size, setSize] = useState({ w: 600, h: 500 });
+  const [view, setView] = useState<{ zoom: number; x: number; y: number }>({ zoom: 0, x: 0.5, y: 0.5 }); const [marks, setMarks] = useState(true); const drag = useRef<{ x: number; y: number } | null>(null);
+  useEffect(() => { const el = box.current; if (!el) return; const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight })); ro.observe(el); setSize({ w: el.clientWidth, h: el.clientHeight }); return () => ro.disconnect(); }, []);
+  useEffect(() => { const f = A?.photo.m?.focus ?? [0.5, 0.5]; setView({ zoom: 1, x: f[0], y: f[1] }); }, [c.a]); // start at 100%, on the faces or the sharpest part of the left picture
+  useEffect(() => { const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { t.set({ compare: null }); e.stopPropagation(); } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { cycle(e.key === 'ArrowRight' ? 1 : -1); e.stopPropagation(); e.preventDefault(); } }; window.addEventListener('keydown', key, true); return () => window.removeEventListener('keydown', key, true); });
+  if (!A || !B) return null;
+  const mates = all.filter((d) => d.group === B.group && d.id !== A.id); const pool = mates.length > 1 ? mates : all.filter((d) => d.id !== A.id).sort((x, y) => byTime(x.photo, y.photo));
+  const cycle = (dir: number) => { const i = pool.findIndex((d) => d.id === B.id); const n = pool[(i + dir + pool.length) % pool.length]; if (n && n.id !== B.id) { t.set({ compare: { a: A.id, b: n.id } }); void t.loadBig(n.id); } };
+  const pane = (d: Decided, side: 'left' | 'right') => {
+    const big = t.big[d.id]; const src = big?.path ?? d.photo.thumb; const m = d.photo.m; const W = big?.width ?? 360, H = big?.height ?? Math.round(360 * ((d.photo.meta?.height ?? 2) / (d.photo.meta?.width ?? 3))); const pw = size.w, ph = size.h; const fit = Math.min(pw / W, ph / H); const sc = view.zoom === 0 || !big ? fit : view.zoom; // (the small picture is shown whole until the large one has loaded)
+    const tx = pw / 2 - view.x * W * sc, ty = ph / 2 - view.y * H * sc;
+    return (
+      <div className="cmp-side" data-testid={`cmp-${side}`}>
+        <div className="cmp-head"><b title={d.photo.path}>{d.photo.name}</b><span className={`pill ${VERDICT[d.verdict].cls} on`}>{VERDICT[d.verdict].label}</span><span className="num cmp-val" data-testid={`cmp-value-${side}`}>{d.value > 0 ? `Sharpness ${d.value.toFixed(2)} (${d.basis})` : 'Not measured'}</span></div>
+        <div className="cmp-pane" ref={side === 'left' ? box : undefined}
+          onWheel={(e) => { const cur = view.zoom === 0 ? fit : view.zoom; const z = Math.max(fit * 0.8, Math.min(4, cur * Math.pow(1.0015, -e.deltaY))); setView({ ...view, zoom: z }); }}
+          onPointerDown={(e) => { drag.current = { x: e.clientX, y: e.clientY }; (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); }} onPointerUp={() => { drag.current = null; }}
+          onPointerMove={(e) => { const g = drag.current; if (!g) return; const k = view.zoom === 0 ? fit : view.zoom; setView((v) => ({ ...v, x: Math.max(0, Math.min(1, v.x - (e.clientX - g.x) / (W * k))), y: Math.max(0, Math.min(1, v.y - (e.clientY - g.y) / (H * k))) })); drag.current = { x: e.clientX, y: e.clientY }; }}>
+          {src && <div className="cmp-img" style={{ width: W, height: H, transform: `translate(${tx}px, ${ty}px) scale(${sc})` }}><img src={mediaUrl(src)} alt="" draggable={false} style={{ width: W, height: H }} />
+            {marks && (m?.faceBoxes ?? []).map((f, i) => <span key={i} className="cmp-face" style={{ left: (f[0] - f[2] / 2) * W, top: f[1] * H - (f[2] * W) / 2, width: f[2] * W, height: f[2] * W, borderWidth: Math.max(1, 1.5 / sc) }} />)}</div>}
+          {!big && <span className="cmp-wait hint">Loading the large picture</span>}
+        </div>
+        <div className="cmp-foot"><span className="hint">{d.reason}</span><span style={{ display: 'flex', gap: 6, marginLeft: 'auto' }}>{(['keep', 'maybe', 'reject'] as Verdict[]).map((v) => <button key={v} className={`pill ${d.verdict === v ? VERDICT[v].cls + ' on' : ''}`} data-testid={`cmp-${side}-${v}`} aria-pressed={d.verdict === v} onClick={() => t.setOverride(d.id, v)}>{VERDICT[v].label}</button>)}</span></div>
+      </div>);
+  };
+  const better = A.value > 0 && B.value > 0 && A.basis === B.basis ? (Math.abs(A.value - B.value) < 0.03 * Math.max(A.value, B.value) ? 'The two measure the same; choose by eye.' : `${(A.value > B.value ? A : B).photo.name} measures sharper by ${Math.round((Math.abs(A.value - B.value) / Math.min(A.value, B.value)) * 100)}% (on the ${A.basis}).`) : 'The two were measured on different things, so the figures do not compare directly.';
+  return (
+    <motion.div className="cmp" data-testid="compare-view" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.15 }}>
+      <div className="cmp-bar"><span data-testid="cmp-verdict">{better}</span>
+        <span style={{ display: 'flex', gap: 8, marginLeft: 'auto', alignItems: 'center' }}>
+          <span className="hint">Scroll to zoom, drag to move; both sides move together.</span>
+          <LiquidGlassButton size="sm" onClick={() => setView({ ...view, zoom: 0, x: 0.5, y: 0.5 })}>Whole picture</LiquidGlassButton>
+          <LiquidGlassButton size="sm" data-testid="cmp-100" onClick={() => { const f = A.photo.m?.focus ?? [0.5, 0.5]; setView({ zoom: 1, x: f[0], y: f[1] }); }}>100% on the sharpest part</LiquidGlassButton>
+          {((A.photo.m?.faces ?? 0) > 0 || (B.photo.m?.faces ?? 0) > 0) && <LiquidGlassButton size="sm" onClick={() => setMarks(!marks)}>{marks ? 'Hide face outlines' : 'Show face outlines'}</LiquidGlassButton>}
+          {pool.length > 1 && <><LiquidGlassButton size="sm" tip="Previous shot on the right" kbd="←" onClick={() => cycle(-1)}>Previous</LiquidGlassButton><LiquidGlassButton size="sm" tip="Next shot on the right" kbd="→" data-testid="cmp-next" onClick={() => cycle(1)}>Next</LiquidGlassButton></>}
+          <LiquidGlassButton size="sm" variant="primary" data-testid="cmp-close" kbd="Esc" onClick={() => t.set({ compare: null })}>Done</LiquidGlassButton>
+        </span>
+      </div>
+      <div className="cmp-two">{pane(A, 'left')}{pane(B, 'right')}</div>
+    </motion.div>);
 }
 
 const ACTIONS: Record<Series['kind'], string> = { night: 'Stack it as star trails or deep sky, or turn it into a time-lapse.', interval: 'Turn it into a time-lapse.', rapid: 'If it is a focus bracket, stack it in Macro Focus; if it is a burst, pick the best frame.', bracket: 'StackFlow does not merge exposure brackets. Copy the frames into their own folder for your HDR program.', single: 'Pick the best of them.' };
@@ -204,6 +281,50 @@ function TimelapseTool() {
   </>);
 }
 
+function CoachTool() {
+  const t = useTools(); const report = useMemo(() => (t.progress || !t.photos.length ? null : coach(t.photos)), [t.photos, t.progress]); const byId = useMemo(() => new Map(t.photos.map((p) => [p.id, p])), [t.photos]);
+  return (<>
+    <Source empty="Drop the folder of a finished shoot here, or choose it. The more photographs, the more the counts mean; under about twenty, expect little advice." />
+    <Measuring />
+    {report && <>
+      <GlassCard flat className="coach-facts" data-testid="coach-facts">{report.facts.map((f) => <div key={f.label}><span className="hint">{f.label}</span><b className="num">{f.value}</b></div>)}</GlassCard>
+      {report.advice.map((a, i) => (
+        <GlassCard flat key={i} className="coach-card" data-testid="advice">
+          <div className="series-body"><h3>{a.title}</h3><div data-testid="advice-detail" style={{ maxWidth: '72ch', lineHeight: 1.5 }}>{a.detail}</div></div>
+          <div className="coach-strip">{a.ids.slice(0, 8).map((id) => byId.get(id)).filter(Boolean).map((p) => <Thumb key={p!.id} p={p!} />)}</div>
+          <div><LiquidGlassButton size="sm" onClick={() => t.open('cull', a.ids.map((id) => byId.get(id)!.path))}>Look at these {a.ids.length}</LiquidGlassButton></div>
+        </GlassCard>))}
+      {report.advice.length === 0 && <GlassCard flat className="coach-card" data-testid="coach-none"><div className="series-body"><h3>{report.good.length ? 'Nothing stands out' : 'Not enough to go on'}</h3><div style={{ maxWidth: '72ch', lineHeight: 1.5 }}>{report.good.length ? report.good.join(' ') : 'No pattern is strong enough to name. That takes at least a few photographs that failed in the same way.'}</div></div></GlassCard>}
+      <div className="hint" style={{ maxWidth: '72ch' }}>The coach counts; it does not see what you were trying to do. A deliberately blurred pan or a dark silhouette will be counted like an accident. It knows shutter, aperture, ISO and focal length from the files, and sharpness, exposure and faces from the measurements; it does not know about stabilisation, flash or the crop factor of your camera.</div>
+    </>}
+  </>);
+}
+
+function PictureTool({ kind }: { kind: 'slice' | 'action' }) {
+  const t = useTools(); const frames = useMemo(() => t.photos.filter((p) => !p.error).sort(byTime), [t.photos]); const need = kind === 'slice' ? 2 : 3; const r = t.made;
+  return (<>
+    <Source empty={kind === 'slice' ? 'Drop the frames of a sequence taken from one spot here, or choose its folder.' : 'Drop the frames of one burst here, or choose them. The camera must not have moved between frames.'} />
+    <Measuring />
+    {frames.length >= need && <div className="tl">
+      <GlassCard flat className="tl-view"><div className="tl-stage" style={{ aspectRatio: `${frames[0].meta?.width ?? 3} / ${frames[0].meta?.height ?? 2}` }}>{r?.view ? <img src={mediaUrl(r.view)} alt="" draggable={false} data-testid="made-view" /> : frames[0].thumb ? <img src={mediaUrl(frames[0].thumb)} alt="" draggable={false} /> : null}</div>
+        {t.make ? <div data-testid="make-progress"><GlassProgressBar value={t.make.total ? t.make.done / t.make.total : 0} label={t.make.label} /></div> : r ? <div className="num" data-testid="made-result">{r.text}</div>
+          : <div className="hint num" data-testid="make-summary">{kind === 'slice' ? `${frames.length} frames. The picture keeps the size of the frames; each of the ${Math.min(t.slices, frames.length)} bands comes from a later frame.` : `${frames.length} frames. The first frame is the base; the moving subject of the other frames is placed into it.`}</div>}
+      </GlassCard>
+      <GlassCard flat className="tl-side">
+        {kind === 'slice' ? <>
+          <GlassSlider label="Number of slices" value={Math.min(t.slices, frames.length)} min={2} max={Math.min(120, frames.length)} step={1} format={(v) => String(Math.round(v))} onChange={(v) => t.set({ slices: Math.round(v) })} />
+          <div className="tl-field"><span>Time runs</span><AnimatedSegmentedControl label="Time runs" value={t.sliceDir} onChange={(v) => t.set({ sliceDir: v })} options={[{ value: 'right', label: 'Left to right' }, { value: 'left', label: 'Right to left' }, { value: 'down', label: 'Top to bottom' }, { value: 'up', label: 'Bottom to top' }]} /></div>
+          <div className="hint">Works when the camera stood still and the light changed: the bands then join up along every edge in the scene. Raw files contribute the full-size picture the camera stored inside them.</div>
+        </> : <div className="hint">Works when the camera did not move and the subject is in a different place in most frames (the scene without the subject is worked out from what stays the same). Frames in which the subject would cover an earlier position are left out. Raw files contribute the full-size picture the camera stored inside them.</div>}
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 6 }}>
+          {r && !t.make && <LiquidGlassButton variant="ghost" onClick={() => sf.showInFolder(r.path)}>Show in folder</LiquidGlassButton>}
+          {t.make ? <LiquidGlassButton data-testid="make-cancel" onClick={() => t.cancelMake()}>Cancel</LiquidGlassButton> : <LiquidGlassButton variant="primary" disabled={!!t.progress} data-testid="make-go" onClick={() => t.makePicture(kind)}>Make the picture</LiquidGlassButton>}
+        </div>
+      </GlassCard>
+    </div>}
+  </>);
+}
+
 export function ToolsView() {
   const t = useTools(); const app = useApp(); const info = TOOLS[t.tool];
   return (
@@ -212,11 +333,11 @@ export function ToolsView() {
         <header className="tool-head">
           <div><h1>{info.title}</h1><p className="home-lead">{info.lead}</p></div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <AnimatedSegmentedControl label="Tool" value={t.tool} onChange={(v: Tool) => t.set({ tool: v, videoResult: null })} options={(Object.keys(TOOLS) as Tool[]).map((k) => ({ value: k, label: TOOLS[k].title }))} />
+            <div style={{ width: 220 }} data-testid="tool-switch"><GlassDropdown label="Tool" value={t.tool} onChange={(v: Tool) => t.set({ tool: v, videoResult: null, made: null, compare: null })} options={(Object.keys(TOOLS) as Tool[]).map((k) => ({ value: k, label: TOOLS[k].title }))} /></div>
             <LiquidGlassButton data-testid="tool-home" onClick={() => app.set({ view: 'home' })}>Back to the start page</LiquidGlassButton>
           </div>
         </header>
-        {t.tool === 'cull' ? <CullTool /> : t.tool === 'sort' ? <SortTool /> : <TimelapseTool />}
+        {t.tool === 'cull' ? <CullTool /> : t.tool === 'sort' ? <SortTool /> : t.tool === 'timelapse' ? <TimelapseTool /> : t.tool === 'coach' ? <CoachTool /> : <PictureTool kind={t.tool} key={t.tool} />}
       </div>
     </motion.div>
   );

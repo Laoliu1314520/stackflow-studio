@@ -65,3 +65,8 @@ SF-101, SF-105, SF-111 and SF-112 were found by the end-to-end and compatibility
 | SF-208 | P1 | Trail detection misses about a third of hand-marked streaks (short or faint ones) and raises occasional false alarms in cloud. | Open; numbers in the test report. |
 | SF-209 | P2 | Pick the best has no face or eye detection and its limits are not tuned on real shoots. | Open; stated in the interface. |
 | SF-210 | P2 | Colour-label sidecars are untested inside Lightroom. | Needs Lightroom. |
+| SF-129 | P0 | Pressing Stack while the trail check was being restarted did nothing, silently (seen as an intermittent failure of the Windows tests of 1.2). | Fixed in 1.3.0: Stack waits for a check that matches the project, and says so. |
+| SF-130 | P1 | The program used all processor threads but one by default and kept its worker threads and their memory while idle. | Fixed in 1.3.0: Medium default, usage setting, idle shutdown. |
+| SF-131 | P2 | Move the rejects removed photographs from the list that were not moved. | Fixed in 1.3.0. |
+| SF-211 | P1 | Pick the best does not judge eyes or expression; faces are found only when looking toward the camera. | Open; stated in the interface. |
+| SF-212 | P2 | Action sequence needs a camera that did not move (no alignment of frames). | Open. |

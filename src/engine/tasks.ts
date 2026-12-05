@@ -122,6 +122,37 @@ async function photo(a: { path: string; thumbPath: string }): Promise<TaskResult
   await sharp(toDisplay8(small, linearSource), { raw: { width: small.w, height: small.h, channels: 3 } }).jpeg({ quality: 82 }).toFile(a.thumbPath);
   return { value: { meta, m, thumb: a.thumbPath } };
 }
+/** A larger copy for looking closely (comparing two shots): at most `size` pixels on the long side, as a JPEG in the cache. */
+async function pview(a: { path: string; out: string; size: number }): Promise<TaskResult<{ path: string; width: number; height: number }>> {
+  const { img, linearSource } = await decodePreview(a.path, a.size); await mkdir(dirname(a.out), { recursive: true });
+  await sharp(toDisplay8(img, linearSource), { raw: { width: img.w, height: img.h, channels: 3 } }).jpeg({ quality: 90 }).toFile(a.out); return { value: { path: a.out, width: img.w, height: img.h } };
+}
+// ---- composites made from the pictures as shown (for raw files: the full-size preview the camera stored inside) ----
+/** The whole picture as 8-bit RGB. */
+async function rgb8(path: string, maxSize = 100000): Promise<{ data: Buffer; w: number; h: number }> { const { img, linearSource } = await decodePreview(path, maxSize); return { data: toDisplay8(img, linearSource), w: img.w, h: img.h }; }
+async function psize(a: { path: string }): Promise<TaskResult<{ w: number; h: number }>> { const r = await rgb8(a.path); return { value: { w: r.w, h: r.h } }; }
+/** A reduced copy as 8-bit RGB in shared memory (for working out where things moved). */
+async function prgb(a: { path: string; size: number }): Promise<TaskResult<{ data: Uint8Array; w: number; h: number }>> { const r = await rgb8(a.path, a.size); const out = new Uint8Array(new SharedArrayBuffer(r.data.length)); out.set(r.data); return { value: { data: out, w: r.w, h: r.h } }; }
+/** Copies the rectangle x0..x1, y0..y1 of a photograph into the shared picture `out` (time slice). */
+async function sliceBand(a: { path: string; out: Uint8Array; w: number; h: number; x0: number; x1: number; y0: number; y1: number }): Promise<TaskResult<boolean>> {
+  const r = await rgb8(a.path); if (r.w !== a.w || r.h !== a.h) throw new Error(`This frame is ${r.w} × ${r.h}; the first one is ${a.w} × ${a.h}`);
+  for (let y = a.y0; y < a.y1; y++) a.out.set(r.data.subarray((y * a.w + a.x0) * 3, (y * a.w + a.x1) * 3), (y * a.w + a.x0) * 3); return { value: true };
+}
+/** Blends a photograph into the shared picture `out` where `mask` (a reduced-size map, 0..1) says the subject is (action sequence); `mask` null copies it whole. */
+async function pasteFrame(a: { path: string; out: Uint8Array; w: number; h: number; mask: Float32Array | null; mw: number; mh: number }): Promise<TaskResult<boolean>> {
+  const r = await rgb8(a.path); if (r.w !== a.w || r.h !== a.h) throw new Error(`This frame is ${r.w} × ${r.h}; the first one is ${a.w} × ${a.h}`);
+  if (!a.mask) { a.out.set(r.data); return { value: true }; }
+  const { mask, mw, mh, w, h } = a; const sx = mw / w, sy = mh / h;
+  for (let y = 0; y < h; y++) { const fy = Math.min(mh - 1.001, Math.max(0, (y + 0.5) * sy - 0.5)), y0 = Math.floor(fy), ty = fy - y0;
+    for (let x = 0; x < w; x++) { const fx = Math.min(mw - 1.001, Math.max(0, (x + 0.5) * sx - 0.5)), x0 = Math.floor(fx), tx = fx - x0; const i = y0 * mw + x0; const m = (mask[i] * (1 - tx) + mask[i + 1] * tx) * (1 - ty) + (mask[i + mw] * (1 - tx) + mask[i + mw + 1] * tx) * ty; if (m <= 0.004) continue; const o = (y * w + x) * 3;
+      a.out[o] = a.out[o] + (r.data[o] - a.out[o]) * m; a.out[o + 1] = a.out[o + 1] + (r.data[o + 1] - a.out[o + 1]) * m; a.out[o + 2] = a.out[o + 2] + (r.data[o + 2] - a.out[o + 2]) * m; } }
+  return { value: true };
+}
+/** Writes the shared 8-bit picture as a JPEG (quality 95), or as PNG or TIFF when the file name says so. */
+async function saveRgb(a: { data: Uint8Array; w: number; h: number; out: string }): Promise<TaskResult<number>> {
+  await mkdir(dirname(a.out), { recursive: true }); const im = sharp(Buffer.from(a.data.buffer, a.data.byteOffset, a.data.byteLength), { raw: { width: a.w, height: a.h, channels: 3 }, limitInputPixels: false });
+  const info = await (/\.png$/i.test(a.out) ? im.png() : /\.tiff?$/i.test(a.out) ? im.tiff({ compression: 'lzw' }) : im.jpeg({ quality: 95, chromaSubsampling: '4:4:4' })).toFile(a.out); return { value: info.size };
+}
 /** One video frame: the photograph filling width×height, brightness corrected, as 8-bit RGBA. */
 async function vframe(a: { path: string; width: number; height: number; gain: number }): Promise<TaskResult<{ data: ArrayBuffer }>> {
   const { img, linearSource } = await decodePreview(a.path, Math.max(a.width, a.height) * 2);
@@ -130,4 +161,4 @@ async function vframe(a: { path: string; width: number; height: number; gain: nu
   const out = videoFrame(src, a.width, a.height, a.gain, lut); return { value: { data: out.buffer as ArrayBuffer }, transfer: [out.buffer as ArrayBuffer] };
 }
 
-export const tasks: Record<string, (a: any) => Promise<TaskResult>> = { analyze, decode, scanProxy, detectTrails, candidates, photo, vframe };
+export const tasks: Record<string, (a: any) => Promise<TaskResult>> = { analyze, decode, scanProxy, detectTrails, candidates, photo, vframe, pview, psize, prgb, sliceBand, pasteFrame, saveRgb };

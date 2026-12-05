@@ -1,10 +1,41 @@
-# StackFlow Studio 1.2.1 — Release notes
+# StackFlow Studio 1.3.0 — Release notes
+
+Version 1.3.0, built 5 December 2026. Projects from 1.2, 1.1 and 0.1.0 open in 1.3.0.
+
+## Lighter on the computer
+
+- **Use of this computer** (Settings): Low, Medium or High. The default is now Medium, half of the processor's threads, where earlier versions took all but one.
+- Worker threads are started when there is work and shut down after 15 seconds without any, so the program holds no worker memory while you only look at a result.
+- The airplane check costs about a quarter of the processor time it did in 1.2 (measured on a real 12-megapixel frame: the comparison step went from 1.27 s to 0.29 s).
+
+## Fixed
+
+- **Stack sometimes did nothing.** If Stack was pressed while the frames were still being checked for trails and that check was restarted (files still arriving, a setting changed), the stack never started and nothing was shown. This is what made the Windows test of 1.2 fail four times out of five. Stack now waits for a check that matches the project and says so.
+- *Move the rejects* removed a photograph from the list even when it could not be moved.
+- A steady trail with a few breaks was labelled as a blinking aircraft.
+
+## Trail detection
+
+Finds more: on the real sequence with 240 hand-marked streaks, 174 are found (1.2: 159; 1.1.1: none), with 31 of 200 detections not on a marked streak. On the cloudy sequence the two false alarms of 1.2 are gone. Numbers and limits are in the test report.
+
+## Pick the best: kinds of shoot, faces, compare
+
+- **Kind of shoot**: General, Sports and action, Events and people, Landscape, Night sky. Each changes what counts as the same scene, where sharpness is looked for, and how strict exposure is.
+- **Faces**: for people and action, sharpness is judged on the faces when they look toward the camera. A picture focused on the background is rejected even though "something" in it is sharp. Eyes and expressions are not judged.
+- **Compare**: two shots side by side at 100%, moved and zoomed together, with their sharpness figures and the difference in percent.
+- Every card shows its sharpness figure and what it was measured on.
+
+## Three new tools
+
+- **Shoot coach**: reads a finished shoot and says which settings went with the shots that failed, with the counts.
+- **Time slice**: one picture whose bands come from successive frames of a sequence.
+- **Action sequence**: a burst becomes one picture with the moving subject at every stage.
 
 ## New in 1.2.1
 
 - **Select and copy frames in the library.** Shift-click selects a range, Ctrl-click adds or removes one, Ctrl+A selects everything the library is showing (so with *Accepted* chosen, every accepted frame). *Select frames without trails* selects every frame in which no trail was found. *Copy to a folder* copies the selection into a folder named “StackFlow selection” beside the originals; nothing is moved, changed or overwritten.
 
-The rest of this document describes 1.2.0.
+The rest of this document describes 1.2.0 and earlier.
 
 Version 1.2.0, built 4 December 2026. Two things: the airplane and satellite check was rebuilt and measured on real photographs for the first time, and there are three new tools beside the stacking workspaces. Projects from 1.1 and 0.1.0 open in 1.2.0.
 

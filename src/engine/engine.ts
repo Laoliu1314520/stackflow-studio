@@ -20,6 +20,7 @@ import { confirmTrails, type Candidate } from './streaks';
 import { Pool } from './pool';
 import { applyStroke } from './retouch';
 import type { AnalyzeResult, DecodeResult, PhotoResult, ScanProxy } from './tasks';
+import { subjectMasks } from './action';
 
 export interface EngineOptions { cacheDir: string; workerFile?: string; threads?: number; memoryGb?: number; usage?: Usage; emit: (event: string, data: any, transfer?: ArrayBuffer[]) => void }
 export interface StackRequest { jobId: string; mode: Mode; frames: (Pick<Frame, 'id' | 'path' | 'name' | 'kind' | 'flag' | 'masks' | 'detections'> & Partial<Pick<Frame, 'scanKey' | 'meta'>>)[]; settings: StackSettings; referenceId?: string;
@@ -172,7 +173,7 @@ export class Engine {
     const one = async (it: { id: string; path: string }) => {
       try {
         const st = await stat(it.path).catch(() => null); if (!st) throw new Error('File not found');
-        const key = createHash('sha1').update(`${it.path}|${st.size}|${st.mtimeMs}|p2`).digest('hex'); const thumbPath = join(this.cacheDir, 'thumbs', 'p' + key + '.jpg'), metaPath = join(this.cacheDir, 'thumbs', 'p' + key + '.json');
+        const key = createHash('sha1').update(`${it.path}|${st.size}|${st.mtimeMs}|p3`).digest('hex'); const thumbPath = join(this.cacheDir, 'thumbs', 'p' + key + '.jpg'), metaPath = join(this.cacheDir, 'thumbs', 'p' + key + '.json');
         let r: PhotoResult | null = null; if (existsSync(thumbPath) && existsSync(metaPath)) { try { r = JSON.parse(await readFile(metaPath, 'utf8')); } catch { r = null; } }
         if (!r) { r = await pool.run<PhotoResult>('photo', { path: it.path, thumbPath }, { raw: kindOf(it.path) === 'raw' }); r.meta.bytes = st.size; await writeFile(metaPath, JSON.stringify(r)); }
         if (alive()) this.emit('photo', { key: req.key, id: it.id, patch: { meta: r.meta, m: r.m, thumb: r.thumb } });
@@ -185,7 +186,50 @@ export class Engine {
       return { state: alive() ? 'done' : 'cancelled', done, failed };
     } catch (e: any) { if (!alive() || /Cancelled/.test(String(e?.message))) return { state: 'cancelled', done, failed }; throw e; }
   }
+  /** A copy of a photograph up to 2400 pixels wide for close comparison; made once and kept in the cache. */
+  async photoPreview(req: { path: string }): Promise<{ path: string; width: number; height: number }> {
+    const st = await stat(req.path); const key = createHash('sha1').update(`${req.path}|${st.size}|${st.mtimeMs}|v1`).digest('hex'); const out = join(this.cacheDir, 'thumbs', 'v' + key + '.jpg'), info = out + '.json';
+    if (existsSync(out) && existsSync(info)) { try { return JSON.parse(await readFile(info, 'utf8')); } catch { /* make it again */ } }
+    const r = await this.pool.scope('photo').run<{ path: string; width: number; height: number }>('pview', { path: req.path, out, size: 2400 }, { raw: kindOf(req.path) === 'raw' }); await writeFile(info, JSON.stringify(r)); return r;
+  }
   cancelPhotoScan(): void { this.photoGen++; this.pool.abort('photo', 'Cancelled'); }
+  /**
+   * Time slice: one picture made of bands, each taken from a later frame of a sequence, so that the picture runs through time from one
+   * edge to the other. `slices` bands, spread evenly over the frames; the frames must all have the same size.
+   */
+  async timeSlice(req: { paths: string[]; slices: number; direction: 'right' | 'left' | 'down' | 'up'; out: string }): Promise<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; slices: number }> {
+    const gen = ++this.makeGen; this.pool.abort('make', 'Cancelled'); const pool = this.pool.scope('make'); const alive = () => gen === this.makeGen; const n = req.paths.length; if (n < 2) throw new Error('A time slice needs at least two frames');
+    const S = Math.max(2, Math.min(n, Math.round(req.slices))); const raw = (p: string) => ({ raw: kindOf(p) === 'raw' });
+    try {
+      const { w, h } = await pool.run<{ w: number; h: number }>('psize', { path: req.paths[0] }, raw(req.paths[0])); const out = new Uint8Array(new SharedArrayBuffer(w * h * 3)); const along = req.direction === 'right' || req.direction === 'left' ? w : h; let done = 0;
+      const one = async (i: number) => { const k = req.direction === 'left' || req.direction === 'up' ? S - 1 - i : i; const a = Math.round((along * k) / S), b = Math.round((along * (k + 1)) / S); const path = req.paths[Math.round((i * (n - 1)) / (S - 1))];
+        await pool.run('sliceBand', { path, out, w, h, x0: along === w ? a : 0, x1: along === w ? b : w, y0: along === w ? 0 : a, y1: along === w ? h : b }, raw(path)); if (alive()) this.emit('makeProgress', { done: ++done, total: S + 1, label: `Slice ${done} of ${S}` }); };
+      let next = 0; const wide = Math.max(1, Math.min(this.pool.rawSlots, 3, S)); await Promise.all(Array.from({ length: wide }, async () => { while (alive() && next < S) await one(next++); }));
+      if (!alive()) return { state: 'cancelled', width: w, height: h, bytes: 0, slices: S };
+      const bytes = await pool.run<number>('saveRgb', { data: out, w, h, out: req.out }); return { state: 'done', width: w, height: h, bytes, slices: S };
+    } catch (e: any) { if (!alive() || /Cancelled/.test(String(e?.message))) return { state: 'cancelled', width: 0, height: 0, bytes: 0, slices: S }; throw e; }
+  }
+  private makeGen = 0;
+  cancelMake(): void { this.makeGen++; this.pool.abort('make', 'Cancelled'); }
+
+  /**
+   * Action sequence: the frames of a burst taken from one spot become one picture in which the moving subject appears once per frame.
+   * The scene without the subject is the median of the frames (reduced size); where a frame differs clearly from it, that is the subject
+   * in that frame. Frames whose subject would cover one already placed are left out. The first frame is the base, at full size; the
+   * subject of every other chosen frame is blended in with a soft edge.
+   */
+  async actionSequence(req: { paths: string[]; out: string; overlap?: number }): Promise<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; used: number; of: number; moved: number }> {
+    const gen = ++this.makeGen; this.pool.abort('make', 'Cancelled'); const pool = this.pool.scope('make'); const alive = () => gen === this.makeGen; const n = req.paths.length; if (n < 3) throw new Error('An action sequence needs at least three frames');
+    const raw = (p: string) => ({ raw: kindOf(p) === 'raw' }); const none = { state: 'cancelled' as const, width: 0, height: 0, bytes: 0, used: 0, of: n, moved: 0 };
+    try {
+      const small: { data: Uint8Array; w: number; h: number }[] = [];
+      for (let i = 0; i < n; i++) { small.push(await pool.run('prgb', { path: req.paths[i], size: 960 }, raw(req.paths[i]))); if (!alive()) return none; if (small[i].w !== small[0].w || small[i].h !== small[0].h) throw new Error('The frames are not all the same size'); this.emit('makeProgress', { done: i + 1, total: 2 * n + 1, label: `Reading frame ${i + 1} of ${n}` }); }
+      const { masks, chosen, moved } = subjectMasks(small.map((s) => s.data), small[0].w, small[0].h, req.overlap ?? 0.15); if (!alive()) return none;
+      const { w, h } = await pool.run<{ w: number; h: number }>('psize', { path: req.paths[chosen[0]] }, raw(req.paths[chosen[0]])); const out = new Uint8Array(new SharedArrayBuffer(w * h * 3));
+      for (let c = 0; c < chosen.length; c++) { const k = chosen[c]; await pool.run('pasteFrame', { path: req.paths[k], out, w, h, mask: c === 0 ? null : masks[k], mw: small[0].w, mh: small[0].h }, raw(req.paths[k])); if (!alive()) return none; this.emit('makeProgress', { done: n + c + 1, total: n + chosen.length + 1, label: `Placing the subject from frame ${k + 1}` }); }
+      const bytes = await pool.run<number>('saveRgb', { data: out, w, h, out: req.out }); return { state: 'done', width: w, height: h, bytes, used: chosen.length, of: n, moved };
+    } catch (e: any) { if (!alive() || /Cancelled/.test(String(e?.message))) return none; throw e; }
+  }
   /** One frame of a time-lapse as RGBA bytes. */
   async videoFrame(req: { path: string; width: number; height: number; gain: number }): Promise<{ data: ArrayBuffer }> {
     return this.pool.scope('video').run<{ data: ArrayBuffer }>('vframe', req, { raw: kindOf(req.path) === 'raw' });
