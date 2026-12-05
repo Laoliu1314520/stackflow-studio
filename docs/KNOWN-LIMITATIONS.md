@@ -1,6 +1,6 @@
-# StackFlow Studio 1.4.0 — Known limitations
+# StackFlow Studio 1.4.1 — Known limitations
 
-This document says plainly what version 1.4.0 does not do, what has not been verified, and how each item of the Phase 2 plan ended up. Nothing listed here as missing is shown as a working control in the application.
+This document says plainly what version 1.4.1 does not do, what has not been verified, and how each item of the Phase 2 plan ended up. Nothing listed here as missing is shown as a working control in the application.
 
 ## Trail detection: what it finds and what it misses
 
@@ -22,7 +22,7 @@ Measured on real photographs with hand-marked streaks (see the test report): 72%
 - **Super-resolution works from the pictures stored inside raw files**, 8 bits per colour, already demosaiced by the camera. It is not a merge of raw sensor data, does not remove colour moiré as a camera maker's pixel-shift merge does, and saves an 8-bit JPEG, PNG or TIFF.
 - **Super-resolution has not been run on a real hand-held burst from a high-resolution camera.** It is tested on computed frames with known shifts and on frames made from three real pictures (2.6 to 4.1 dB better than one frame enlarged, with eight frames). How much real bursts gain depends on the lens, the noise and how still the scene was; it can be little.
 - **Lining up is shift only.** A camera that turned or tilted between frames is not corrected. Super-resolution leaves such frames out; the other tools use them as they are, or shifted as well as a shift can do.
-- **Super-resolution of 45-megapixel frames needs about 1.3 GB of free memory** and several seconds per frame, because every frame is read twice.
+- **Super-resolution of 45-megapixel frames needs about 2 GB of free memory** (1.8 GB measured for four frames into a picture of 182 megapixels, 22 seconds on a two-core test machine; version 1.4.0 needed 4.5 GB). Every frame is read twice. The frames of that trial were made by the computer from one picture, not taken with a camera.
 - **HDR merge does not remove ghosts.** Things that move between the exposures can appear twice or half-transparent. It produces a finished 8-bit picture, not a 32-bit HDR file, and has no tone-mapping controls.
 - **Long exposure, Remove it** needs each spot to be free in most frames. A person who stands still for most of the series stays.
 - **The full-size last frame of a time-lapse** takes as long again as reading every frame once, and with *Comet* trails it is computed at full size separately from the video, so its tails can differ slightly from the last video frame.

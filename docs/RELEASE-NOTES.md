@@ -1,6 +1,18 @@
-# StackFlow Studio 1.4.0 — Release notes
+# StackFlow Studio 1.4.1 — Release notes
 
-Version 1.4.0, built 5 December 2026. Projects from 1.3, 1.2, 1.1 and 0.1.0 open in 1.4.0.
+Version 1.4.1, built 5 December 2026. Projects from 1.3, 1.2, 1.1 and 0.1.0 open in 1.4.1.
+
+## 1.4.1: the picture tools need far less memory
+
+Found by running the new tools on 45-megapixel frames right after 1.4.0 was published:
+
+- **Super-resolution of four 45-megapixel frames into a picture of 182 megapixels: 1.8 GB of memory at its peak instead of 4.5 GB**, and 22 seconds on a two-core test machine. Three causes, all removed: every frame was turned into floating-point values and back when it was read (540 MB per frame, four frames at a time); the finished picture was sharpened in one piece; and the JPEG encoder held the whole picture a second time to make the file a few per cent smaller.
+- The same lean reading is used by HDR merge, Long exposure, Action sequence, Time slice and the last frame of a time-lapse. On the same four 45-megapixel frames they each stayed below 0.9 GB: HDR merge 14 s, Long exposure 5 s, Remove it 6 s, Action sequence 3 s, last frame 2 s.
+- The memory check that runs before a large merge now asks for what the merge really needs.
+- The progress line shows *Sharpening and saving the picture* during the last step of Super-resolution, which takes a while on a large picture.
+- JPEG files written by these tools are about a tenth larger than in 1.4.0 at the same quality (that is the price of the encoder not holding the whole picture).
+
+Everything else is as in 1.4.0, described below.
 
 ## Three new tools
 

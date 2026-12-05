@@ -1,4 +1,4 @@
-# StackFlow Studio 1.4.0 — User guide
+# StackFlow Studio 1.4.1 — User guide
 
 StackFlow Studio combines many photographs of one scene into a single, better photograph. It has three workspaces:
 
@@ -275,7 +275,7 @@ Choose 4 to 32 frames of one still scene, taken as a burst by hand or as a pixel
 - Frames that turned, or in which something moved, are left out; the result line says how many were used.
 - In a test with frames made from three real pictures, eight frames came 2.6 to 4.1 dB closer to the real scene than one frame enlarged. Expect less from noisy, soft or heavily compressed frames.
 - It works from the full-size pictures stored inside raw files (8 bits per colour), not from the raw sensor data. It is therefore not the same as a camera maker's pixel-shift merge, and it does not remove colour moiré the way that does.
-- A picture of 180 megapixels needs about 1.3 GB of free memory while it is made. If there is not enough, the tool says so before it starts.
+- A picture of 180 megapixels needs about 2 GB of free memory while it is made (measured: 1.8 GB for four 45-megapixel frames, in 22 seconds on a two-core test machine). If there is not enough, the tool says so before it starts.
 
 ### HDR merge
 

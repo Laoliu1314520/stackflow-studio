@@ -111,6 +111,30 @@ export async function decodeImage(path: string, opts: { demosaic?: 'fast' | 'qua
  * shrink-on-load for JPEGs, so it is much cheaper than a full decode. `tone` tells whether the data is
  * already display-referred (camera JPEG) or scene-linear (FITS / RAW without preview).
  */
+/**
+ * A photograph as 8-bit sRGB, at most `maxSize` on its long side: an ordinary picture (JPEG, PNG, TIFF) as it is, a raw file by the
+ * picture the camera stored inside it. This is what the tools that work on finished photographs need (time slice, action sequence,
+ * the merges). It skips the detour through linear floating-point values that stacking needs: for a 45-megapixel frame that detour
+ * costs 540 MB of memory per frame being read. Returns null when the file has no such picture (FITS, a raw file without a usable
+ * embedded picture); the caller then takes the long way.
+ */
+export async function decodeRgb8(path: string, maxSize: number): Promise<{ data: Buffer; w: number; h: number } | null> {
+  const kind = kindOf(path); let src: ReturnType<typeof sharp> | null = null;
+  if (kind === 'bitmap') src = sharp(path, { limitInputPixels: false }).rotate();
+  else if (kind === 'raw') {
+    const file = new Uint8Array(await readFile(path)); const lr = await libraw(); try { lr.open(file, rawSettings(true, 'fast')); } catch { return null; }
+    const m = lr.metadata(false); let th: any = null; try { th = lr.thumbnailData(); } catch { th = null; }
+    if (!(th?.data?.length > 20000 && Math.max(th.width, th.height) >= Math.min(maxSize, 1000))) return null;
+    src = sharp(Buffer.from(th.data), { limitInputPixels: false }).rotate(m.flip === 3 ? 180 : m.flip === 5 ? 270 : m.flip === 6 ? 90 : 0);
+  }
+  if (!src) return null;
+  try {
+    const { data, info } = await src.resize({ width: maxSize, height: maxSize, fit: 'inside', withoutEnlargement: true, fastShrinkOnLoad: true }).removeAlpha().toColourspace('srgb').raw({ depth: 'uchar' }).toBuffer({ resolveWithObject: true });
+    if (info.channels === 3) return { data, w: info.width, h: info.height };
+    const n = info.width * info.height, ch = info.channels, out = Buffer.allocUnsafe(n * 3); for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) out[i * 3 + k] = data[i * ch + Math.min(k, ch - 1)]; return { data: out, w: info.width, h: info.height };
+  } catch (e) { if (kind === 'bitmap') throw e; return null; }
+}
+
 export async function decodePreview(path: string, maxSize: number): Promise<{ img: Img; meta: FrameMeta; linearSource: boolean; /** size of the picture the preview was made from, when that is not the full frame (embedded camera JPEG) */ source?: { w: number; h: number } }> {
   const kind = kindOf(path);
   if (kind === 'bitmap') { const r = await decodeBitmap(path, maxSize); return { ...r, linearSource: false }; }

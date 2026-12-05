@@ -6,6 +6,8 @@ import { basename, join } from 'node:path';
 import sharp from 'sharp';
 import { estimateShift, prepLuma } from '../src/engine/shift';
 import { fuseExposures } from '../src/engine/fuse';
+import { tasks, toDisplay8 } from '../src/engine/tasks';
+import { decodePreview, decodeRgb8 } from '../src/engine/decode';
 import { makeEngine, tmp } from './helpers';
 
 function rng(seed: number) { let s = seed >>> 0; return () => { s = (s + 0x6d2b79f5) >>> 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
@@ -50,6 +52,26 @@ describe('super-resolution', () => {
     const alien = new Uint8Array(w * h * 3); const a2 = detailed(w, h, 55); for (let i = 0; i < w * h; i++) alien.fill(a2[i], i * 3, i * 3 + 3); const res2 = await engine.superRes({ paths: [...files.slice(0, 5), await save(join(dir, 'alien.png'), alien, w, h)], out }); expect(res2).toMatchObject({ used: 5, skipped: 1 });
     await engine.destroy();
   }, 180000);
+});
+
+describe('reading a photograph for the picture tools', () => {
+  it('straight to 8 bits gives the same picture as the long way through floating-point values, for JPEG, 16-bit TIFF and grey PNG, full size and reduced', async () => {
+    const dir = tmp('rgb8'); const W = 320, H = 200; const r = rng(12); const px = new Uint8Array(W * H * 3); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) for (let c = 0; c < 3; c++) px[(y * W + x) * 3 + c] = Math.max(0, Math.min(255, Math.round((x * 255) / W + (c - 1) * 30 + (r() - 0.5) * 20 + (y > H / 2 ? -60 : 0))));
+    const base = sharp(Buffer.from(px), { raw: { width: W, height: H, channels: 3 } }); const files = [join(dir, 'a.jpg'), join(dir, 'b.tif'), join(dir, 'c.png')];
+    await base.clone().jpeg({ quality: 92 }).toFile(files[0]); const wide = new Uint16Array(W * H * 3); for (let i = 0; i < wide.length; i++) wide[i] = px[i] * 257; await sharp(Buffer.from(wide.buffer), { raw: { width: W, height: H, channels: 3, depth: 'ushort' } as any }).toColourspace('rgb16').tiff({ compression: 'lzw' }).toFile(files[1]); expect((await sharp(files[1]).metadata()).depth).toBe('ushort'); await base.clone().greyscale().png().toFile(files[2]);
+    for (const f of files) for (const size of [100000, 120]) { const direct = await decodeRgb8(f, size); const long = await decodePreview(f, size); const back = toDisplay8(long.img, long.linearSource); expect(direct, f).not.toBeNull(); expect([direct!.w, direct!.h], f).toEqual([long.img.w, long.img.h]); let worst = 0; for (let i = 0; i < back.length; i++) worst = Math.max(worst, Math.abs(back[i] - direct!.data[i])); expect(worst, `${basename(f)} at ${size}`).toBeLessThanOrEqual(1); }
+    expect(await decodeRgb8(join(dir, 'none.fits'), 100000)).toBeNull(); // a FITS file has no such picture: the caller takes the long way
+  });
+});
+
+describe('finishing a large merged picture', () => {
+  it('sharpening in bands gives the same picture as sharpening it in one piece', async () => {
+    // (a picture of 180 megapixels is sharpened band by band to save memory; the joins between bands must not show)
+    const W = 96, H = 2300; const r = rng(4); const sum = new Uint16Array(W * H * 3), cnt = new Uint8Array(W * H).fill(1); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const v = 128 + 70 * Math.sin(x / 3 + y / 7) + (r() - 0.5) * 60 + ((x >> 3) + (y >> 3)) % 2 * 30; for (let c = 0; c < 3; c++) sum[(y * W + x) * 3 + c] = Math.max(0, Math.min(255, Math.round(v + c * 5))); }
+    const plain = Buffer.from(Uint8Array.from(sum)); const whole = await sharp(plain, { raw: { width: W, height: H, channels: 3 } }).sharpen({ sigma: 0.9, m1: 0.7, m2: 1.2 }).raw().toBuffer();
+    const out = join(tmp('bands'), 'bands.png'); await tasks.srFinish({ sum, cnt, W, H, out }); const got = await load(out); expect(got.w).toBe(W); expect(got.h).toBe(H);
+    let worst = 0, at = -1; for (let i = 0; i < whole.length; i++) { const d = Math.abs(whole[i] - got.d[i]); if (d > worst) { worst = d; at = Math.floor(i / 3 / W); } } expect(worst, `largest difference, in row ${at}`).toBeLessThanOrEqual(1);
+  });
 });
 
 describe('super-resolution of a landscape', () => {

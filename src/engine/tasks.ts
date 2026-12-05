@@ -4,7 +4,7 @@ import { mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { FrameMeta, FrameQuality } from '../shared/types';
 import { autoStretch, mtf, stretchToMtf } from '../shared/adjust';
-import { decodeImage, decodePreview } from './decode';
+import { decodeImage, decodePreview, decodeRgb8 } from './decode';
 import { binImg, binPlane, encodeLut, luminance, maxPoolPlane, noiseEstimate, robustStats, sharedF32, srgb8Lut, type Img } from './image';
 import { kernels } from './kernels';
 import { detectStars, type StarField } from './stars';
@@ -131,7 +131,9 @@ async function pview(a: { path: string; out: string; size: number }): Promise<Ta
 }
 // ---- composites made from the pictures as shown (for raw files: the full-size preview the camera stored inside) ----
 /** The whole picture as 8-bit RGB. */
-async function rgb8(path: string, maxSize = 100000): Promise<{ data: Buffer; w: number; h: number }> { const { img, linearSource } = await decodePreview(path, maxSize); return { data: toDisplay8(img, linearSource), w: img.w, h: img.h }; }
+/** How the picture tools write a JPEG. The Huffman tables are not optimised: to do that the encoder holds the whole picture's coefficients in memory (over 1 GB more for a picture of 180 megapixels, measured), for a file a few per cent smaller. */
+const JPEG_BIG = { quality: 95, chromaSubsampling: '4:4:4', optimiseCoding: false } as const;
+async function rgb8(path: string, maxSize = 100000): Promise<{ data: Buffer; w: number; h: number }> { const direct = await decodeRgb8(path, maxSize); if (direct) return direct; const { img, linearSource } = await decodePreview(path, maxSize); return { data: toDisplay8(img, linearSource), w: img.w, h: img.h }; }
 async function psize(a: { path: string }): Promise<TaskResult<{ w: number; h: number }>> { const r = await rgb8(a.path); return { value: { w: r.w, h: r.h } }; }
 /** A reduced copy as 8-bit RGB in shared memory (for working out where things moved). */
 async function prgb(a: { path: string; size: number }): Promise<TaskResult<{ data: Uint8Array; w: number; h: number }>> { const r = await rgb8(a.path, a.size); const out = new Uint8Array(new SharedArrayBuffer(r.data.length)); out.set(r.data); return { value: { data: out, w: r.w, h: r.h } }; }
@@ -174,8 +176,15 @@ async function srBase(a: { path: string; sum: Uint16Array; cnt: Uint8Array; w: n
 /** Divides the sums by the weights (in place, to save memory), restores the edge contrast that placing samples on a grid costs, and writes the file. */
 async function srFinish(a: { sum: Uint16Array; cnt: Uint8Array; W: number; H: number; out: string }): Promise<TaskResult<number>> {
   const bytes = new Uint8Array(a.sum.buffer, a.sum.byteOffset, a.W * a.H * 3); const n = a.W * a.H; for (let p = 0; p < n; p++) { const c = a.cnt[p] || 1; const o = p * 3; const r = a.sum[o] / c, g = a.sum[o + 1] / c, b = a.sum[o + 2] / c; bytes[o] = r + 0.5; bytes[o + 1] = g + 0.5; bytes[o + 2] = b + 0.5; } // (byte i is written after sum element i has been read)
-  await mkdir(dirname(a.out), { recursive: true }); const im = sharp(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), { raw: { width: a.W, height: a.H, channels: 3 }, limitInputPixels: false }).sharpen({ sigma: 0.9, m1: 0.7, m2: 1.2 }); // a pixel gathers light over its whole width, which softens the merged picture; this much sharpening came closest to the scene on real photographs (scripts/sr-experiment.mjs)
-  const info = await (/\.png$/i.test(a.out) ? im.png() : /\.tiff?$/i.test(a.out) ? im.tiff({ compression: 'lzw' }) : im.jpeg({ quality: 95, chromaSubsampling: '4:4:4' })).toFile(a.out); return { value: info.size };
+  // A pixel gathers light over its whole width, which softens the merged picture; this much sharpening came closest to the scene on real
+  // photographs (scripts/sr-experiment.mjs). It is done in bands of 1024 rows, written back in place: sharpening a picture of 180
+  // megapixels in one piece took more than 3 GB of memory. Each band is sharpened with 8 rows of its neighbours on either side (far more
+  // than the sharpening reaches), so the bands join exactly; the rows above come from a copy made before they were overwritten.
+  const W = a.W, H = a.H, row = W * 3, BAND = 1024, M = 8; let above: Uint8Array | null = null;
+  for (let y0 = 0; y0 < H; y0 += BAND) { const y1 = Math.min(H, y0 + BAND), top = Math.max(0, y0 - M), bot = Math.min(H, y1 + M); const inp = Buffer.allocUnsafe((bot - top) * row); if (above) inp.set(above, 0); inp.set(bytes.subarray(y0 * row, bot * row), (y0 - top) * row);
+    above = bytes.slice(Math.max(y0, y1 - M) * row, y1 * row); const out = await sharp(inp, { raw: { width: W, height: bot - top, channels: 3 }, limitInputPixels: false }).sharpen({ sigma: 0.9, m1: 0.7, m2: 1.2 }).raw().toBuffer(); bytes.set(out.subarray((y0 - top) * row, (y1 - top) * row), y0 * row); }
+  await mkdir(dirname(a.out), { recursive: true }); const im = sharp(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), { raw: { width: a.W, height: a.H, channels: 3 }, limitInputPixels: false });
+  const info = await (/\.png$/i.test(a.out) ? im.png() : /\.tiff?$/i.test(a.out) ? im.tiff({ compression: 'lzw' }) : im.jpeg(JPEG_BIG)).toFile(a.out); return { value: info.size };
 }
 // ---- HDR: exposure fusion at reduced size, fine detail carried over at full size ----
 async function hdrSmall(a: { frames: Uint8Array[]; w: number; h: number }): Promise<TaskResult<{ fused: Float32Array[]; weights: Float32Array[] }>> { return { value: fuseExposures(a.frames, a.w, a.h) }; }
@@ -223,7 +232,7 @@ async function pasteFrame(a: { path: string; out: Uint8Array; w: number; h: numb
 /** Writes the shared 8-bit picture as a JPEG (quality 95), or as PNG or TIFF when the file name says so. */
 async function saveRgb(a: { data: Uint8Array; w: number; h: number; out: string }): Promise<TaskResult<number>> {
   await mkdir(dirname(a.out), { recursive: true }); const im = sharp(Buffer.from(a.data.buffer, a.data.byteOffset, a.data.byteLength), { raw: { width: a.w, height: a.h, channels: 3 }, limitInputPixels: false });
-  const info = await (/\.png$/i.test(a.out) ? im.png() : /\.tiff?$/i.test(a.out) ? im.tiff({ compression: 'lzw' }) : im.jpeg({ quality: 95, chromaSubsampling: '4:4:4' })).toFile(a.out); return { value: info.size };
+  const info = await (/\.png$/i.test(a.out) ? im.png() : /\.tiff?$/i.test(a.out) ? im.tiff({ compression: 'lzw' }) : im.jpeg(JPEG_BIG)).toFile(a.out); return { value: info.size };
 }
 /** One video frame: the photograph filling width×height, brightness corrected, as 8-bit RGBA. */
 async function vframe(a: { path: string; width: number; height: number; gain: number }): Promise<TaskResult<{ data: ArrayBuffer }>> {

@@ -282,11 +282,12 @@ export class Engine {
     const gen = ++this.makeGen; this.pool.abort('make', 'Cancelled'); const pool = this.pool.scope('make'); const alive = () => gen === this.makeGen; const n = req.paths.length; if (n < 2) throw new Error('Super-resolution needs at least two frames'); if (n > 64) throw new Error('Super-resolution takes at most 64 frames');
     const none = { state: 'cancelled' as const, width: 0, height: 0, bytes: 0, used: 0, of: n, skipped: 0, filled: 0, shifts: [] as number[][] }; const raw = (p: string) => ({ raw: kindOf(p) === 'raw' });
     try {
-      const L = await this.lineUp(pool, req.paths, 0, alive, 2 * n + 1); if (!L) return none; const { w, h } = L; const W = 2 * w, H = 2 * h; this.room(W * H * 7 + w * h * 3, 'A picture this large');
+      const L = await this.lineUp(pool, req.paths, 0, alive, 2 * n + 1); if (!L) return none; const { w, h } = L; const W = 2 * w, H = 2 * h; this.room(W * H * 7 + w * h * 6 + 300 * 2 ** 20, 'A picture this large'); // sums and weights of the fine grid, a frame being read, and the band being sharpened
       const sum = new Uint16Array(new SharedArrayBuffer(W * H * 6)), cnt = new Uint8Array(new SharedArrayBuffer(W * H));
       let used = 1, skipped = 0;
       for (let k = 0; k < n; k++) { const s = L.shifts[k]; if (k > 0 && s.spread > 0.35) { skipped++; } else { await pool.run('srSplat', { path: req.paths[k], sum, cnt, w, h, dx: s.dx, dy: s.dy }, raw(req.paths[k])); if (k > 0) used++; } if (!alive()) return none; this.emit('makeProgress', { done: n + k + 1, total: 2 * n + 1, label: `Placing frame ${k + 1} of ${n}` }); }
       const empty = await pool.run<number>('srBase', { path: req.paths[0], sum, cnt, w, h }, raw(req.paths[0])); if (!alive()) return none; const filled = 1 - empty / (W * H); // what no frame reached comes from the first frame, enlarged
+      this.emit('makeProgress', { done: 2 * n, total: 2 * n + 1, label: 'Sharpening and saving the picture' });
       const bytes = await pool.run<number>('srFinish', { sum, cnt, W, H, out: req.out }); return { state: 'done', width: W, height: H, bytes, used, of: n, skipped, filled, shifts: L.shifts.map((s) => [Math.round(s.dx * 100) / 100, Math.round(s.dy * 100) / 100, Math.round(s.spread * 100) / 100]) };
     } catch (e: any) { if (!alive() || /Cancelled/.test(String(e?.message))) return none; throw e; }
   }

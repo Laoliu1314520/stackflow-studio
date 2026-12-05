@@ -77,3 +77,4 @@ SF-101, SF-105, SF-111 and SF-112 were found by the end-to-end and compatibility
 | SF-213 | P2 | Super-resolution, HDR merge and Long exposure line frames up by shift only; rotation is not corrected. | Open. |
 | SF-214 | P2 | HDR merge does not remove ghosts of things that moved between exposures. | Open. |
 | SF-215 | P2 | Super-resolution is untested on a real hand-held burst from a high-resolution camera. | Needs the owner's photographs. |
+| SF-136 | P1 | Super-resolution of 45-megapixel frames needed 4.5 GB of memory in 1.4.0, more than three times what its own memory check asked for (found by running it at full size after publishing). | Fixed in 1.4.1: 1.8 GB measured; frames read straight to 8 bits, sharpening in bands, JPEG written without whole-picture buffering. |
