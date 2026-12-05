@@ -1,11 +1,12 @@
-StackFlow Studio 1.5.0 for Windows 10/11 (64-bit).
+StackFlow Studio 2.0.0 for Windows 10/11 (64-bit).
 
-**Download `StackFlow-Studio-Setup-1.5.0.exe` and run it.** It installs over earlier versions for the current user, no administrator rights needed. The installer is not code-signed, so Windows SmartScreen will warn: choose *More info*, then *Run anyway*. The portable zip is the same program without an installer.
+**Download `StackFlow-Studio-Setup-2.0.0.exe` and run it.** It installs over earlier versions for the current user, no administrator rights needed. The installer is not code-signed, so Windows SmartScreen will warn: choose *More info*, then *Run anyway*. The portable zip is the same program without an installer.
 
-New in 1.5.0
-- **Bugs fixed in the tools.** A failed or cancelled picture can no longer replace or break a picture saved earlier under the same name (Cancel means no file). A picture is stopped when you choose other photographs or change the tool. Cancel works during the last step of a time-lapse. Messages name the file that could not be read. Super-resolution no longer lays something that moved over itself.
-- **Smoother on slower computers.** The program measures how fast the window is drawn and turns the blur behind the glass off by itself when it is slow. Pick the best with 400 photographs drew three times as many pictures while measuring, and scrolled nearly twice as fast, as 1.4.1 on the same test machine. Every picture tool checks memory before it starts.
-- **More detail.** Every result lists its size, file, frames used, shifts and time taken; every frame says what became of it; hold a button to compare with the first frame.
-- **Smooth transitions** between pages, tools and results (turned off by Reduced motion).
+New in 2.0.0: Liquid Glass
+- **The interface refracts what is behind it.** Every bar, panel, card, button, menu and dialog is glass with a curved edge. For each surface the program works out from its size, corners and bezel how light is bent on its way through (Snell's law, refractive index 1.5), and the browser engine applies that to the live backdrop: strongest at the rim, nothing in the middle, red and blue bent by slightly different amounts. It is not a blur.
+- **Light and motion.** A rim lit from one side, shading that gives the slab thickness, a sheen that leans towards the pointer. Controls lift under the pointer, are squeezed when pressed and spring back. At rest nothing moves.
+- **Yours to set** in Settings > Glass: Cinematic (default), Clear, Crystal and Frosted materials; sliders for light, refraction, depth, dispersion, frost, splay, transparency and roundness; five rendering levels; and a material laboratory with seventeen properties, a grid to see the bending on, and a switch that takes the refraction away.
+- **Slower computers.** On Automatic the program measures how fast the window is drawn, also while scrolling, and renders the glass more simply one level at a time when it is slow. A computer without a graphics chip gets plain panels, as before.
+- Nothing was removed. Every workspace, tool and setting of 1.5.0 works as before, and projects from all earlier versions open.
 
-Tested on two machines without a graphics chip (Linux, and Windows Server on GitHub), not on a computer with one, and not on yours. See `docs/RELEASE-NOTES.md`, `docs/KNOWN-LIMITATIONS.md` and `docs/TEST-REPORT.md` in the repository.
+**Not tested on a computer with a graphics chip**, which is where the glass is meant to be seen: both test machines (Linux, and Windows Server on GitHub) draw in software. The bending itself was measured from screenshots of the real window and matches the optical model to a fraction of a pixel; how fast a graphics chip draws it was not measured. If it is slow on yours, Settings > Glass > Rendering quality has the choice, and Reduce transparency gives solid panels. See `docs/RELEASE-NOTES.md`, `docs/KNOWN-LIMITATIONS.md`, `docs/LIQUID-GLASS.md` and `docs/TEST-REPORT.md` in the repository.
