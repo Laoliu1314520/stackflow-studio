@@ -1,14 +1,18 @@
 // Shared launcher for the end-to-end scripts: builds test data once and starts the real application.
 import { build } from 'esbuild';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron } from 'playwright-core';
 
 export const ROOT = process.cwd(); export const SHOTS = join(ROOT, 'test-results'); mkdirSync(SHOTS, { recursive: true });
 export async function testData() {
-  const dir = join(tmpdir(), 'sf-e2e-data-v2'); const list = join(dir, 'files.json'); if (existsSync(list)) return JSON.parse(readFileSync(list, 'utf8'));
+  const dir = join(tmpdir(), 'sf-e2e-data-v2'); const list = join(dir, 'files.json');
+  // A run that was stopped half-way can leave the folder behind that "Copy to a folder" made beside the source frames; the next run would
+  // then find its files "already there". The test data is brought back to what it was before it is used again.
+  if (existsSync(dir)) for (const d of readdirSync(dir, { withFileTypes: true })) if (d.isDirectory()) for (const left of ['StackFlow selection', 'Rejected by StackFlow']) rmSync(join(dir, d.name, left), { recursive: true, force: true });
+  if (existsSync(list)) return JSON.parse(readFileSync(list, 'utf8'));
   mkdirSync(dir, { recursive: true }); await build({ entryPoints: ['tests/e2e/data.ts'], bundle: true, platform: 'node', format: 'esm', target: 'node22', outfile: 'dist/e2e-data.mjs', external: ['sharp'], logLevel: 'warning', banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" } });
   const out = execFileSync(process.execPath, ['dist/e2e-data.mjs', dir], { encoding: 'utf8', maxBuffer: 1 << 26 }); writeFileSync(list, out); return JSON.parse(out);
 }

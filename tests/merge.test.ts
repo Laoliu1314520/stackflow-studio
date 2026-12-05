@@ -1,7 +1,7 @@
 // Tools that merge several frames into one picture: super-resolution, HDR, long exposure and clean scene, and the full-size last frame
 // of a time-lapse. Every test writes real image files, runs the engine on them, reads the result back and measures it.
 import { describe, it, expect } from 'vitest';
-import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import sharp from 'sharp';
 import { estimateShift, prepLuma } from '../src/engine/shift';
@@ -62,6 +62,23 @@ describe('reading a photograph for the picture tools', () => {
     for (const f of files) for (const size of [100000, 120]) { const direct = await decodeRgb8(f, size); const long = await decodePreview(f, size); const back = toDisplay8(long.img, long.linearSource); expect(direct, f).not.toBeNull(); expect([direct!.w, direct!.h], f).toEqual([long.img.w, long.img.h]); let worst = 0; for (let i = 0; i < back.length; i++) worst = Math.max(worst, Math.abs(back[i] - direct!.data[i])); expect(worst, `${basename(f)} at ${size}`).toBeLessThanOrEqual(1); }
     expect(await decodeRgb8(join(dir, 'none.fits'), 100000)).toBeNull(); // a FITS file has no such picture: the caller takes the long way
   });
+  it('a real camera RAW file gives the picture stored inside it, the same as the long way gives (Nikon NEF; Sony ARW where the sample is present)', async () => {
+    const raws = [join(process.cwd(), 'tests/fixtures/iss030e122639.NEF'), '/home/claude/samples/example-sony.ARW'].filter((f) => existsSync(f)); expect(raws.length).toBeGreaterThan(0);
+    for (const f of raws) for (const size of [100000, 1600]) { const direct = await decodeRgb8(f, size); const long = await decodePreview(f, size); expect(direct, f).not.toBeNull(); expect(long.linearSource, f).toBe(false); expect([direct!.w, direct!.h], f).toEqual([long.img.w, long.img.h]); expect(Math.max(direct!.w, direct!.h)).toBeGreaterThanOrEqual(Math.min(size, 1600));
+      const back = toDisplay8(long.img, false); let worst = 0; for (let i = 0; i < back.length; i += 7) worst = Math.max(worst, Math.abs(back[i] - direct!.data[i])); expect(worst, `${basename(f)} at ${size}`).toBeLessThanOrEqual(1); }
+  }, 120000);
+});
+
+describe('the picture tools on camera RAW files', () => {
+  it('three copies of a real Nikon NEF go through long exposure, HDR merge, super-resolution and the last frame of a time-lapse, at the size of the picture stored inside the file', async () => {
+    // (identical frames: nothing may be shifted, every frame is used, and super-resolution fills only the quarter of the fine grid that one frame reaches)
+    const dir = tmp('rawtools'); mkdirSync(dir, { recursive: true }); const src = join(process.cwd(), 'tests/fixtures/iss030e122639.NEF'); const files = [0, 1, 2].map((k) => { const f = join(dir, `r${k}.NEF`); copyFileSync(src, f); return f; }); const { engine } = makeEngine();
+    expect(await engine.smoothStack({ paths: files, out: join(dir, 'avg.jpg'), clean: false })).toMatchObject({ state: 'done', width: 4256, height: 2832, used: 3, shift: 0 });
+    expect(await engine.hdrMerge({ paths: files, out: join(dir, 'hdr.jpg') })).toMatchObject({ state: 'done', width: 4256, height: 2832, used: 3, moved: 0 });
+    const sr = await engine.superRes({ paths: files, out: join(dir, 'sr.jpg') }); expect(sr).toMatchObject({ state: 'done', width: 8512, height: 5664, used: 3, skipped: 0 }); expect(sr.filled).toBeCloseTo(0.25, 2); const m = await sharp(join(dir, 'sr.jpg')).metadata(); expect([m.width, m.height]).toEqual([8512, 5664]);
+    expect(await engine.finalStill({ paths: files, gains: [1, 1, 1], effect: 'grow', out: join(dir, 'still.jpg') })).toMatchObject({ state: 'done', width: 4256, height: 2832 });
+    await engine.destroy();
+  }, 300000);
 });
 
 describe('finishing a large merged picture', () => {
