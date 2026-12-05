@@ -11,7 +11,8 @@ import sharp from 'sharp';
 import { launch } from './launch.mjs';
 
 let failed = 0, total = 0, skipped = 0; const check = (name, ok, detail = '') => { total++; if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`); };
-const step = async (name, fn) => { try { const d = await fn(); check(name, true, typeof d === 'string' ? d : ''); } catch (e) { check(name, false, String(e.message ?? e).split('\n')[0].slice(0, 520)); } };
+const ONLY = process.env.SF_GLASS_ONLY ? new RegExp(process.env.SF_GLASS_ONLY, 'i') : null; // (to look at one check on its own while working on it)
+const step = async (name, fn) => { if (ONLY && !ONLY.test(name)) return; try { const d = await fn(); check(name, true, typeof d === 'string' ? d : ''); } catch (e) { check(name, false, String(e.message ?? e).split('\n')[0].slice(0, 520)); } };
 const f1 = (v) => (Math.round(v * 10) / 10).toFixed(1), f2 = (v) => v.toFixed(2);
 const PERIOD = 40; // the grid of the laboratory: a 2-pixel line every 40 pixels
 const SLAB = '[data-testid=lab-slab]';
@@ -191,10 +192,13 @@ await step('At rest the interface is still: no animation is running, the engine 
 await step('Words on the glass stay readable over a bright backdrop, a dark one, a photograph and a busy moving pattern: the glass takes dark ink or light ink to suit', async () => {
   const out = []; const lin = (v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
   for (const name of ['Bright', 'Dark', 'Photograph', 'Moving']) { await back(name); if (name === 'Moving') { await toggle('Keep it moving').click(); await wait(900); } const p = await box('[data-testid=lab-thick] b'); const im = await grab({ x: Math.round(p.x) - 2, y: Math.round(p.y) - 1, width: Math.round(p.width) + 4, height: Math.round(p.height) + 2 }); const L = []; for (let i = 0; i < im.w * im.h; i++) L.push(0.2126 * lin(im.d[i * 3]) + 0.7152 * lin(im.d[i * 3 + 1]) + 0.0722 * lin(im.d[i * 3 + 2])); L.sort((x, y) => x - y);
-    // the ink is the smaller group of pixels; the ground is everything else, and the worst of it is what counts
-    const lo = L[Math.floor(L.length * 0.02)], hi = L[Math.floor(L.length * 0.98)], bg = L[Math.floor(L.length * 0.5)], light = Math.abs(hi - bg) > Math.abs(lo - bg), ink = light ? hi : lo, worstBg = light ? L[Math.floor(L.length * 0.7)] : L[Math.floor(L.length * 0.3)], ratio = (Math.max(ink, worstBg) + 0.05) / (Math.min(ink, worstBg) + 0.05);
-    if (name === 'Moving') await toggle('Keep it moving').click(); if (ratio < 4.5) throw new Error(`${name}: contrast of the heading ${ratio.toFixed(1)} to 1`); out.push(`${name}: ${light ? 'light' : 'dark'} ink, contrast ${ratio.toFixed(1)} to 1`); }
-  await back('Grid'); return out.join('; ') + ' (the heading on the thick panel; 4.5 to 1 is the usual minimum for text)';
+    // The ink is the colour the heading is set in (how its edges are smoothed differs between systems, so it is not read from the
+    // pixels); the ground is measured from the picture, and of the ground it is the part nearest to the ink that counts.
+    const rgb = (await page.evaluate(() => getComputedStyle(document.querySelector('[data-testid=lab-thick] b')).color)).match(/[\d.]+/g).slice(0, 3).map(Number), ink = 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]), bg = L[Math.floor(L.length * 0.5)], light = ink > bg, worstBg = light ? L[Math.floor(L.length * 0.7)] : L[Math.floor(L.length * 0.3)], ratio = (Math.max(ink, worstBg) + 0.05) / (Math.min(ink, worstBg) + 0.05);
+    // (and the ink must really be there: the pixels furthest from the ground come close to it)
+    const seen = light ? L[Math.floor(L.length * 0.995)] : L[Math.floor(L.length * 0.005)], drawn = (Math.max(seen, bg) + 0.05) / (Math.min(seen, bg) + 0.05);
+    if (name === 'Moving') await toggle('Keep it moving').click(); if (ratio < 4.5 || drawn < 3) throw new Error(`${name}: contrast of the heading ${ratio.toFixed(1)} to 1 (its strongest pixels against the ground: ${drawn.toFixed(1)} to 1)`); out.push(`${name}: ${light ? 'light' : 'dark'} ink, contrast ${ratio.toFixed(1)} to 1`); }
+  await back('Grid'); return out.join('; ') + ' (the colour of the heading on the thick panel against the ground measured around it; 4.5 to 1 is the usual minimum for text)';
 });
 await step('Drawing speed with a moving backdrop under all the glass, at each rendering level', async () => {
   await back('Moving'); const out = []; const gaps = () => page.evaluate(() => new Promise((res) => { const g = []; let last = 0; const t0 = performance.now(); const tick = (t) => { if (last) g.push(t - last); last = t; if (performance.now() - t0 < 4000) requestAnimationFrame(tick); else { g.sort((a, b) => a - b); res({ n: g.length, median: g[g.length >> 1] ?? 0, p95: g[Math.floor(g.length * 0.95)] ?? 0 }); } }; requestAnimationFrame(tick); }));
@@ -219,6 +223,7 @@ await T.app.close();
 
 // ---- a screen of twice the pixel density ----
 const HD = 'On a screen of twice the pixel density the glass is drawn at full resolution: the same bending, a bent line that stays smooth from one device row to the next, sharp words';
+if (ONLY && !ONLY.test(HD)) { console.log(`${total - failed} of ${total} glass checks passed (only those matching ${ONLY})`); process.exit(failed ? 1 : 0); }
 const D = await openLab(2);
 if (D.unfit) { skipped++; console.log(`NOT RUN  ${HD}  — this screen does not hold the window at twice the density (pixel ratio ${D.unfit.dpr}, window ${D.unfit.w} × ${D.unfit.h})`); }
 else await step(HD, async () => {
