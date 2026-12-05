@@ -35,12 +35,12 @@ copyFileSync(join(ROOT, 'tests/fixtures/iss030e122639.NEF'), join(cullDir, 'R1.N
 let t = T0; const lapse = [];
 for (let i = 0; i < 8; i++) { await save(picture(640, 426, 10, { shift: i }), join(sortDir, `night_${i}.jpg`), t, { exposure: 20, iso: 1600, focal: 14 }); t += 21000; }
 t += 900000; for (let i = 0; i < 12; i++) { const f = join(sortDir, `lapse_${String(i).padStart(2, '0')}.jpg`); await save(picture(960, 540, 20, { shift: i * 3 }), f, t, { exposure: 1 / 100, focal: 35, gain: i === 5 ? 1.25 : 1 }); lapse.push(f); t += 5000; }
-t += 400000; for (const e of [1 / 500, 1 / 125, 1 / 30]) { await save(picture(640, 426, 30), join(sortDir, `hdr_${Math.round(1 / e)}.jpg`), t, { exposure: e, focal: 20 }); t += 800; }
+t += 400000; for (const [e, gain] of [[1 / 500, 0.35], [1 / 125, 1], [1 / 30, 2.4]]) { await save(picture(640, 426, 30), join(sortDir, `hdr_${Math.round(1 / e)}.jpg`), t, { exposure: e, focal: 20, gain }); t += 800; }
 t += 500000; await save(picture(640, 426, 40), join(sortDir, 'single_1.jpg'), t); await save(picture(640, 426, 41), join(sortDir, 'single_2.jpg'), t + 400000);
 const before = new Map([...readdirSync(cullDir).map((n) => join(cullDir, n)), ...readdirSync(sortDir).map((n) => join(sortDir, n))].map((f) => [f, digest(f)]));
 
 const switchTool = async (title, id) => { await page.locator('[data-testid=tool-switch] button').first().click(); await page.locator('.menu-item', { hasText: title }).click(); await page.waitForSelector(`[data-testid=tool-${id}]`); };
-await step('The start page offers the six tools', async () => { await page.waitForSelector('[data-testid=tools]'); const n = await count('.tool-card'); if (n !== 6) throw new Error(`${n} cards`); await page.locator('[data-testid=tools]').scrollIntoViewIfNeeded(); await wait(400); await shot('40-home-tools'); return (await page.locator('.tool-card h3').allInnerTexts()).join(', '); });
+await step('The start page offers the nine tools', async () => { await page.waitForSelector('[data-testid=tools]'); const n = await count('.tool-card'); if (n !== 9) throw new Error(`${n} cards`); await page.locator('[data-testid=tools]').scrollIntoViewIfNeeded(); await wait(400); await shot('40-home-tools'); return (await page.locator('.tool-card h3').allInnerTexts()).join(', '); });
 
 // ---- pick the best
 await step('Pick the best: a folder is measured and every photograph gets a verdict with its reason', async () => {
@@ -125,10 +125,11 @@ await step('Make a time-lapse: the frames become a video file that plays, with t
   await page.waitForFunction(() => /^12 frames make 0\.5 s/.test(document.querySelector('[data-testid=tl-summary]')?.textContent ?? '') && !document.querySelector('[data-testid=tool-progress]'), null, { timeout: 120000 });
   const f = await makeVideo(); const v = await probe(f); firstFormat = f.split('.').pop(); if (v.w !== 1920 || v.h !== 1080) throw new Error(`${v.w}x${v.h}`); if (Math.abs(v.duration - 0.5) > 0.09) throw new Error(`duration ${v.duration}`);
   const spread = Math.max(...v.levels) - Math.min(...v.levels); if (spread > 6) throw new Error(`flicker left in: frame brightness ${v.levels.map((x) => x.toFixed(0)).join(' ')}`); // frame 5 was 25% brighter in the source
+  const still = join(saveDir, `Time-lapse - last frame.jpg`); const sm = await sharp(still).metadata(); if (sm.width !== 960 || sm.height !== 540) throw new Error(`last frame ${sm.width}x${sm.height}`); if (!/Last frame saved as Time-lapse - last frame\.jpg, 960 × 540/.test(await text('[data-testid=tl-result]'))) throw new Error(await text('[data-testid=tl-result]'));
   await shot('43-timelapse'); return `${(await text('[data-testid=tl-result]')).replace(/\s+/g, ' ')} Frame brightness ${Math.min(...v.levels).toFixed(0)} to ${Math.max(...v.levels).toFixed(0)} of 255.`;
 });
 await step('Without flicker correction the bright frame is visible in the video (the correction above is real)', async () => {
-  await page.locator('.tl-side .toggle').click(); const f = await makeVideo(); const v = await probe(f); const sorted = v.levels.slice().sort((a, b) => a - b); const jump = sorted[11] - sorted[5]; if (jump < 8) throw new Error(`no bright frame: ${v.levels.map((x) => x.toFixed(0)).join(' ')}`); await page.locator('.tl-side .toggle').click(); return `brightest frame ${jump.toFixed(0)} levels above the typical one`;
+  await page.locator('.tl-side .toggle[aria-label="Take out the flicker"]').click(); const f = await makeVideo(); const v = await probe(f); const sorted = v.levels.slice().sort((a, b) => a - b); const jump = sorted[11] - sorted[5]; if (jump < 8) throw new Error(`no bright frame: ${v.levels.map((x) => x.toFixed(0)).join(' ')}`); await page.locator('.tl-side .toggle[aria-label="Take out the flicker"]').click(); return `brightest frame ${jump.toFixed(0)} levels above the typical one`;
 });
 await step('Growing star trails: every frame keeps the brightest of all frames so far, so the video only gets brighter', async () => {
   await page.locator('.tl-side .seg button', { hasText: 'Growing' }).click(); const f = await makeVideo(); const v = await probe(f); for (let i = 1; i < 12; i++) if (v.levels[i] < v.levels[i - 1] - 1.5) throw new Error(`frame ${i} darker than frame ${i - 1}: ${v.levels.map((x) => x.toFixed(0)).join(' ')}`);
@@ -169,6 +170,28 @@ await step('Time slice: twelve frames become one picture whose bands come from s
   // band 5 (x 400..480) comes from frame 5, which was written 25% brighter than the others
   const col = async (x) => { let s = 0; for (const y of [60, 200, 340, 480]) { const p = await pixel(f, x, y); s += p.rgb[0] + p.rgb[1] + p.rgb[2]; } return s / 12; }; const { data: d5 } = await sharp(lapse[5]).raw().toBuffer({ resolveWithObject: true }); const { data: d4 } = await sharp(lapse[4]).raw().toBuffer({ resolveWithObject: true });
   const src = (d, x) => { let s = 0; for (const y of [60, 200, 340, 480]) { const i = (y * 960 + x) * 3; s += d[i] + d[i + 1] + d[i + 2]; } return s / 12; }; if (Math.abs((await col(440)) - src(d5, 440)) > 4) throw new Error(`band 5 is not from frame 5: ${await col(440)} vs ${src(d5, 440)}`); if (Math.abs((await col(360)) - src(d4, 360)) > 4) throw new Error('band 4 is not from frame 4'); await shot('47-slice'); return res;
+});
+
+// ---- super-resolution, HDR merge, long exposure
+const srDir = join(work, 'sr'); mkdirSync(srDir, { recursive: true }); const srFiles = [];
+{ const BW = 968, BH = 648; const big = await picture(BW, BH, 91).raw().toBuffer(); const offs = [[0, 0], [1, 0], [0, 1], [1, 1], [3, 2], [2, 3]];
+  for (let k = 0; k < offs.length; k++) { const [ox, oy] = offs[k]; const w = 480, h = 320; const b = Buffer.alloc(w * h * 3); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) for (let c = 0; c < 3; c++) { let sum = 0; for (let yy = 0; yy < 2; yy++) for (let xx = 0; xx < 2; xx++) sum += big[((2 * y + yy + oy) * BW + 2 * x + xx + ox) * 3 + c]; b[(y * w + x) * 3 + c] = sum / 4; } const f = join(srDir, `burst_${k}.png`); await sharp(b, { raw: { width: w, height: h, channels: 3 } }).png().toFile(f); srFiles.push(f); } }
+const made = async (name) => { await clearToasts(); await page.click('[data-testid=make-go]'); await page.waitForSelector('[data-testid=made-result]', { timeout: 180000 }); return { file: join(saveDir, name), text: (await text('[data-testid=made-result]')).replace(/\s+/g, ' ') }; };
+const loadFrames = async (files, n) => { setOpen(files); await page.locator('.tool-source .btn', { hasText: 'Choose photographs' }).click(); await page.waitForFunction((n) => new RegExp(`^${n} (frames|exposures)`).test(document.querySelector('[data-testid=make-summary]')?.textContent ?? '') && !document.querySelector('[data-testid=tool-progress]'), n, { timeout: 120000 }); };
+await step('Super-resolution: six frames shifted by fractions of a pixel become one picture of twice the width and height, every frame lined up and used', async () => {
+  await switchTool('Super-resolution', 'superres'); await loadFrames(srFiles, 6); const sum = await text('[data-testid=make-summary]'); if (!/The picture will be 960 × 640/.test(sum)) throw new Error(sum);
+  const r = await made('Super-resolution.jpg'); const m = await sharp(r.file).metadata(); if (m.width !== 960 || m.height !== 640) throw new Error(`${m.width}x${m.height}`); if (!/6 of 6 frames used/.test(r.text) || !/Every point of the fine grid/.test(r.text)) throw new Error(r.text); await page.waitForSelector('[data-testid=made-view]', { timeout: 30000 }); await shot('48-superres'); return r.text;
+});
+await step('HDR merge, opened from the exposure bracket that Sort a shoot found: three exposures become one picture between the darkest and the brightest', async () => {
+  await switchTool('Sort a shoot', 'sort'); setOpen([sortDir]); await page.click('[data-testid=tool-folder]'); await page.waitForSelector('[data-testid=series][data-kind=bracket] [data-testid=series-hdr]', { timeout: 120000 }); await page.click('[data-testid=series][data-kind=bracket] [data-testid=series-hdr]'); await page.waitForSelector('[data-testid=tool-hdr]');
+  await page.waitForFunction(() => /^3 exposures from 1\/500 s to 1\/30 s/.test(document.querySelector('[data-testid=make-summary]')?.textContent ?? '') && !document.querySelector('[data-testid=tool-progress]'), null, { timeout: 120000 });
+  const r = await made('HDR merge.jpg'); const lvl = async (f) => (await sharp(f).stats()).channels[0].mean; const m = await lvl(r.file), lo = await lvl(join(sortDir, 'hdr_500.jpg')), hi = await lvl(join(sortDir, 'hdr_30.jpg')); if (!(m > lo + 5 && m < hi - 5)) throw new Error(`merged ${m.toFixed(0)}, darkest ${lo.toFixed(0)}, brightest ${hi.toFixed(0)}`);
+  const md = await sharp(r.file).metadata(); if (md.width !== 640 || md.height !== 426) throw new Error(`${md.width}x${md.height}`); await shot('49-hdr'); return `${r.text} Mean brightness ${m.toFixed(0)} (darkest exposure ${lo.toFixed(0)}, brightest ${hi.toFixed(0)}).`;
+});
+await step('Long exposure: the burst is averaged; with “Remove it” the moving subject is gone from the picture', async () => {
+  await switchTool('Long exposure', 'smooth'); await loadFrames(burst, 5); const a = await made('Long exposure.jpg'); const ghost = await pixel(a.file, 480, 320); if (!(ghost.rgb[0] > 100 && ghost.rgb[0] < 200)) throw new Error('average at the ball: ' + ghost.rgb); // a fifth of the red ball over the background
+  await page.locator('.tl-side .seg button', { hasText: 'Remove it' }).click(); const c = await made('Clean scene.jpg'); if (!/Something moved in 5 of them and was left out/.test(c.text) || /lined up/.test(c.text)) throw new Error(c.text); /* the camera stood still: nothing may be shifted */
+  for (const x of ballX) { const p = await pixel(c.file, x, 320); if (p.rgb[0] > 170 || p.rgb[1] < 60) throw new Error(`the subject is still there at x=${x}: ${p.rgb}`); } await shot('50-clean'); return c.text;
 });
 
 await app.close();

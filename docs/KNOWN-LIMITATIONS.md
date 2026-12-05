@@ -1,6 +1,6 @@
-# StackFlow Studio 1.3.0 — Known limitations
+# StackFlow Studio 1.4.0 — Known limitations
 
-This document says plainly what version 1.3.0 does not do, what has not been verified, and how each item of the Phase 2 plan ended up. Nothing listed here as missing is shown as a working control in the application.
+This document says plainly what version 1.4.0 does not do, what has not been verified, and how each item of the Phase 2 plan ended up. Nothing listed here as missing is shown as a working control in the application.
 
 ## Trail detection: what it finds and what it misses
 
@@ -11,11 +11,22 @@ Measured on real photographs with hand-marked streaks (see the test report): 72%
 - **Pick the best** judges sharpness, burnt-out and black areas, and which of several similar shots is sharpest. Faces are found only when they look toward the camera and are large enough (about 4% of the picture's long side); profiles, turned heads, helmets and masks are missed, and then the picture is judged as a whole. **Closed eyes, expression and composition are not judged.** Sharpness is measured on a picture at most 2048 pixels wide, so a blur of a pixel or two in a 45-megapixel file is not seen. Very noisy pictures are marked "too noisy to judge". The limits were set on test pictures blurred by known amounts and on a handful of real photographs with faces; they have not been tuned on real shoots of hundreds of files, and the five kinds of shoot have not been tried on real sports, school or landscape shoots.
 - **Compare** shows a copy at most 2400 pixels wide, not the full-resolution file.
 - **Colour labels** are written as standard `.xmp` sidecar files for raw files. Their contents are tested; reading them in Lightroom or Bridge has not been tried here.
-- **Sort a shoot** uses capture time and settings only. It cannot tell a burst from a focus bracket, does not recognise panoramas, and treats files without a capture time as single photographs.
+- **Sort a shoot** finds series from capture time and settings. Whether a rapid series is a focus bracket, a burst of a still scene or an action burst is read from the pictures (the fingerprint of the scene and where the sharpest part lies); a focus bracket whose sharp zone moves only in depth, without moving across the picture, is taken for a burst of a still scene. Panoramas are not recognised, and files without a capture time are single photographs.
 - **Make a time-lapse**, **Time slice** and **Action sequence** use the previews inside raw files (for most cameras a full-size JPEG) and do not apply a project's adjustments. Time slice and Action sequence write 8-bit JPEGs.
-- **Action sequence** does not line the frames up: the camera must not have moved. It needs the subject in a different place in most frames; a subject that stays put in half the frames becomes part of the background. Shadows and reflections that move with the subject are carried along; a subject of nearly the same colour as what is behind it is found only in part.
+- **Action sequence** lines hand-held frames up by shift only (no rotation); when nothing reliable can be found to line up on, the frames are used as they are. It needs the subject in a different place in most frames; a subject that stays put in half the frames becomes part of the background. Shadows and reflections that move with the subject are carried along; a subject of nearly the same colour as what is behind it is found only in part.
 - **Shoot coach** counts over one shoot. It does not know the crop factor, stabilisation or flash, and treats a deliberate blur like an accident. With fewer than about twenty photographs it usually says nothing.
 - H.264 video encoding depends on the computer; where it is missing the video is WebM (VP9).
+
+## The merging tools (new in 1.4)
+
+- **Super-resolution works from the pictures stored inside raw files**, 8 bits per colour, already demosaiced by the camera. It is not a merge of raw sensor data, does not remove colour moiré as a camera maker's pixel-shift merge does, and saves an 8-bit JPEG, PNG or TIFF.
+- **Super-resolution has not been run on a real hand-held burst from a high-resolution camera.** It is tested on computed frames with known shifts and on frames made from three real pictures (2.6 to 4.1 dB better than one frame enlarged, with eight frames). How much real bursts gain depends on the lens, the noise and how still the scene was; it can be little.
+- **Lining up is shift only.** A camera that turned or tilted between frames is not corrected. Super-resolution leaves such frames out; the other tools use them as they are, or shifted as well as a shift can do.
+- **Super-resolution of 45-megapixel frames needs about 1.3 GB of free memory** and several seconds per frame, because every frame is read twice.
+- **HDR merge does not remove ghosts.** Things that move between the exposures can appear twice or half-transparent. It produces a finished 8-bit picture, not a 32-bit HDR file, and has no tone-mapping controls.
+- **Long exposure, Remove it** needs each spot to be free in most frames. A person who stands still for most of the series stays.
+- **The full-size last frame of a time-lapse** takes as long again as reading every frame once, and with *Comet* trails it is computed at full size separately from the video, so its tails can differ slightly from the last video frame.
+- **Sets in Pick the best** are recognised from capture times and settings. A bracket shot by hand with pauses of more than a few seconds, or frames without capture times, are not recognised as a set and are judged one by one.
 
 ## The four that matter most
 

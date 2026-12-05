@@ -99,6 +99,28 @@ describe('sorting a shoot', () => {
     expect(s[2].detail).toBe('9 frames within 1 s at 1/1000 s (a burst or a focus bracket)'); expect(s[3].detail).toBe('5 frames from 1/500 s to 0.5 s'); expect(s[4].ids).toContain('notime');
   });
 
+  it('once the pictures are measured, a rapid series is told apart: focus bracket, burst of a still scene, or action burst', () => {
+    const mk = (tag: string, m: (i: number) => Partial<NonNullable<Photo['m']>>, t0: number) => Array.from({ length: 6 }, (_v, i) => photo(`${tag}${i}`, { hash: 'ffff0000ffff0000', focus: [0.5, 0.5], ...m(i) }, t0 + i * 300, { exposure: 1 / 250, focal: 105 }));
+    const p = [...mk('fb', (i) => ({ focus: [0.2 + i * 0.1, 0.5] }), T0), ...mk('st', (i) => ({ focus: [0.5 + (i % 2) * 0.02, 0.5] }), T0 + 600000), ...mk('ac', (i) => ({ hash: ['ffff0000ffff0000', 'ff0f00f0ffff0000', 'f00f00f0ff0f00f0', '000f0ff0ff0f00ff', '0f0f0ff00f0f00ff', '0f0ffff00f0ff0ff'][i] }), T0 + 1200000)];
+    const s = findSeries(p); expect(s.map((x) => [x.title, x.sub, x.ids.length])).toEqual([['Focus bracket', 'focus', 6], ['Burst of a still scene', 'still', 6], ['Action burst', 'action', 6]]); expect(s[0].detail).toContain('the sharp zone travels');
+  });
+
+  it('frames taken as a set are kept as a set: the dark frame of an exposure bracket is not thrown out, nor are the frames of a time-lapse rejected as look-alikes', () => {
+    const sharp = { sharp: 1.9, fine: 1.9, blown: 0, black: 0.1, level: 0.4, hash: 'ffff0000ffff0000' };
+    const bracket = [1 / 500, 1 / 125, 1 / 30].map((e, i) => photo(`hdr${i}`, { ...sharp, ...(i === 0 ? { black: 0.99, level: 0.01 } : i === 2 ? { blown: 0.6 } : {}) }, T0 + i * 700, { exposure: e, focal: 24 }));
+    const lapse = Array.from({ length: 12 }, (_v, i) => photo(`tl${i}`, { ...sharp, sharp: 1.9 - i * 0.02, fine: 1.9 - i * 0.02 }, T0 + 600000 + i * 5000, { exposure: 1 / 60, focal: 24 }));
+    const focus = Array.from({ length: 5 }, (_v, i) => photo(`fb${i}`, { ...sharp, sharp: 1.4 + i * 0.1, fine: 1.4 + i * 0.1, focus: [0.2 + i * 0.12, 0.5] }, T0 + 1200000 + i * 300, { exposure: 1 / 250, focal: 105 }));
+    const pair = [photo('a', { ...sharp, hash: '00ff00ff00ff00ff' }, T0 + 1800000, { exposure: 1 / 200, focal: 50 }), photo('b', { ...sharp, sharp: 1.5, fine: 1.5, hash: '00ff00ff00ff00ff' }, T0 + 1802000, { exposure: 1 / 200, focal: 50 })];
+    const all = [...bracket, ...lapse, ...focus, ...pair]; const picks = cull(all, { strictness: 0.5, kind: 'general' }); const of = (id: string) => picks[all.findIndex((p) => p.id === id)];
+    for (const p of [...bracket, ...lapse, ...focus]) expect(of(p.id).verdict, p.id).toBe('keep');
+    expect(of('hdr0')).toMatchObject({ set: 'bracket', groupSize: 3 }); expect(of('hdr0').reason).toContain('exposure bracket'); expect(of('tl7')).toMatchObject({ set: 'interval', groupSize: 12 }); expect(of('fb0')).toMatchObject({ set: 'focus', groupSize: 5 });
+    expect(new Set([of('hdr0').group, of('tl0').group, of('fb0').group, of('a').group]).size).toBe(4);
+    // two ordinary look-alikes are still compared with each other
+    expect(of('a').verdict).toBe('keep'); expect(of('b').verdict).toBe('reject'); expect(of('b').set).toBeUndefined();
+    // judged alone, the frames of the bracket would have been thrown out: that is what the set saves them from
+    const alone = cull([bracket[0], pair[0]], { strictness: 0.5, kind: 'general' }); expect(alone[0].verdict).toBe('reject');
+  });
+
   it('a change of lens, ISO or rhythm ends a series; three long exposures are not yet a sequence', () => {
     const p: Photo[] = []; let t = T0; for (let i = 0; i < 8; i++) { p.push(photo(`a${i}`, {}, t, { exposure: 20, focal: 14 })); t += 21000; } for (let i = 0; i < 8; i++) { p.push(photo(`b${i}`, {}, t, { exposure: 20, focal: 24 })); t += 21000; }
     t += 21000 * 6; for (let i = 0; i < 3; i++) { p.push(photo(`c${i}`, {}, t, { exposure: 20, focal: 24 })); t += 21000; }
@@ -156,7 +178,10 @@ describe('kinds of shoot', () => {
   it('night sky: a sequence is not thinned out, and dark or noisy frames are not rejected for that', () => {
     const p = Array.from({ length: 6 }, (_v, i) => photo(`n${i}`, { hash: 'ffff0000ffff0000', fine: 2 + i * 0.1, black: 0.99, level: 0.01, noiseShare: i === 2 ? 0.6 : 0.05 }, 1000 + i * 26000, { exposure: 25 }));
     const r = cull(p, { strictness: 0.5, kind: 'night' }); expect(r.map((x) => x.verdict)).toEqual(['keep', 'keep', 'keep', 'keep', 'keep', 'keep']); expect(new Set(r.map((x) => x.group)).size).toBe(6); expect(r[2].reason).toBe('Kept: too noisy to judge, as night pictures often are');
-    expect(cull(p, { strictness: 0.5, kind: 'general' }).filter((x) => x.verdict === 'reject').length).toBe(6); // (the general kind calls them almost entirely black)
+    // With any other kind of shoot the six long exposures at a steady rhythm are recognised as a night-sky sequence and kept as a set (before 1.4 they were
+    // rejected as almost entirely black); two such frames on their own are still called black.
+    const g = cull(p, { strictness: 0.5, kind: 'general' }); expect(g.map((x) => x.verdict)).toEqual(['keep', 'keep', 'keep', 'keep', 'keep', 'keep']); expect(g[0]).toMatchObject({ set: 'night', groupSize: 6 }); expect(g[0].reason).toContain('night-sky sequence');
+    expect(cull(p.slice(0, 2), { strictness: 0.5, kind: 'general' }).filter((x) => x.verdict === 'reject').length).toBe(2);
     expect(cull([photo('oof', { sharp: 1.1 }, 1, { exposure: 20 })], { strictness: 0.5, kind: 'night' })[0]).toMatchObject({ verdict: 'maybe', reason: 'The stars are not sharp: out of focus, or the camera moved' });
   });
 });

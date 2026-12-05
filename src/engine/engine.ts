@@ -6,7 +6,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createReadStream, createWriteStream, existsSync, statSync } from 'node:fs';
 import { mkdir, open, readFile, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
-import { join } from 'node:path';
+import { join, basename } from 'node:path';
 import type { Adjustments, BackgroundSettings, Detection, ExportOptions, Frame, FrameKind, JobProgress, Mode, Project, Rect, ResultInfo, RetouchStroke, StackSettings, SysInfo, SysStats, ViewInfo } from '../shared/types';
 import { fitBackground, removeBackground } from './background';
 import sharp from 'sharp';
@@ -17,10 +17,11 @@ import { allocImg, binImg, encodeLut, luminance, noiseEstimate, robustStats, sha
 import { CancelError, stackDeepSky, stackTrails, type FrameRef, type JobCtx, type StackOutput } from './pipelines';
 import { kindOf } from './decode';
 import { confirmTrails, type Candidate } from './streaks';
-import { Pool } from './pool';
+import { Pool, type PoolApi } from './pool';
 import { applyStroke } from './retouch';
 import type { AnalyzeResult, DecodeResult, PhotoResult, ScanProxy } from './tasks';
 import { subjectMasks } from './action';
+import { estimateShift, partsBetter, prepLuma, shiftRgb8 } from './shift';
 
 export interface EngineOptions { cacheDir: string; workerFile?: string; threads?: number; memoryGb?: number; usage?: Usage; emit: (event: string, data: any, transfer?: ArrayBuffer[]) => void }
 export interface StackRequest { jobId: string; mode: Mode; frames: (Pick<Frame, 'id' | 'path' | 'name' | 'kind' | 'flag' | 'masks' | 'detections'> & Partial<Pick<Frame, 'scanKey' | 'meta'>>)[]; settings: StackSettings; referenceId?: string;
@@ -222,12 +223,119 @@ export class Engine {
     const gen = ++this.makeGen; this.pool.abort('make', 'Cancelled'); const pool = this.pool.scope('make'); const alive = () => gen === this.makeGen; const n = req.paths.length; if (n < 3) throw new Error('An action sequence needs at least three frames');
     const raw = (p: string) => ({ raw: kindOf(p) === 'raw' }); const none = { state: 'cancelled' as const, width: 0, height: 0, bytes: 0, used: 0, of: n, moved: 0 };
     try {
-      const small: { data: Uint8Array; w: number; h: number }[] = [];
-      for (let i = 0; i < n; i++) { small.push(await pool.run('prgb', { path: req.paths[i], size: 960 }, raw(req.paths[i]))); if (!alive()) return none; if (small[i].w !== small[0].w || small[i].h !== small[0].h) throw new Error('The frames are not all the same size'); this.emit('makeProgress', { done: i + 1, total: 2 * n + 1, label: `Reading frame ${i + 1} of ${n}` }); }
-      const { masks, chosen, moved } = subjectMasks(small.map((s) => s.data), small[0].w, small[0].h, req.overlap ?? 0.15); if (!alive()) return none;
-      const { w, h } = await pool.run<{ w: number; h: number }>('psize', { path: req.paths[chosen[0]] }, raw(req.paths[chosen[0]])); const out = new Uint8Array(new SharedArrayBuffer(w * h * 3));
-      for (let c = 0; c < chosen.length; c++) { const k = chosen[c]; await pool.run('pasteFrame', { path: req.paths[k], out, w, h, mask: c === 0 ? null : masks[k], mw: small[0].w, mh: small[0].h }, raw(req.paths[k])); if (!alive()) return none; this.emit('makeProgress', { done: n + c + 1, total: n + chosen.length + 1, label: `Placing the subject from frame ${k + 1}` }); }
+      const L = await this.lineUp(pool, req.paths, 0, alive, 2 * n + 1); if (!L) return none; const { w, h, sw, sh } = L; const scale = w / sw; const sx = L.shifts.map((s) => Math.round(s.dx)), sy = L.shifts.map((s) => Math.round(s.dy)); // hand-held: shifted back by whole pixels
+      const small = L.small.map((s, k) => shiftRgb8(s, sw, sh, sx[k] / scale, sy[k] / scale)); const { masks, chosen, moved } = subjectMasks(small, sw, sh, req.overlap ?? 0.15); if (!alive()) return none;
+      const out = new Uint8Array(new SharedArrayBuffer(w * h * 3));
+      for (let c = 0; c < chosen.length; c++) { const k = chosen[c]; await pool.run('pasteFrame', { path: req.paths[k], out, w, h, mask: c === 0 ? null : masks[k], mw: sw, mh: sh, sx: sx[k], sy: sy[k] }, raw(req.paths[k])); if (!alive()) return none; this.emit('makeProgress', { done: n + c + 1, total: n + chosen.length + 1, label: `Placing the subject from frame ${k + 1}` }); }
       const bytes = await pool.run<number>('saveRgb', { data: out, w, h, out: req.out }); return { state: 'done', width: w, height: h, bytes, used: chosen.length, of: n, moved };
+    } catch (e: any) { if (!alive() || /Cancelled/.test(String(e?.message))) return none; throw e; }
+  }
+  /**
+   * Reads every frame once at reduced size and works out how each is shifted against the reference frame: roughly from the reduced
+   * copies, then to a fraction of a pixel from five full-size patches. `spread` is how much the five patches disagree (in pixels):
+   * small for a pure shift, large when the camera turned or the subject moved.
+   */
+  private async lineUp(pool: PoolApi, paths: string[], pick: number | ((small: Uint8Array[]) => number), alive: () => boolean, total: number): Promise<{ small: Uint8Array[]; sw: number; sh: number; w: number; h: number; shifts: { dx: number; dy: number; spread: number; err: number; se: number; ok: boolean }[]; ref: number } | null> {
+    type A = { small: Uint8Array; sw: number; sh: number; w: number; h: number; crop: number; patches: Float32Array[] }; type S = { dx: number; dy: number; spread: number; err: number; se: number; ok: boolean };
+    const data: A[] = []; const shifts: S[] = []; const raw = (p: string) => ({ raw: kindOf(p) === 'raw' }); const med = (v: number[]) => v.slice().sort((a, b) => a - b)[v.length >> 1];
+    let read = 0; const one = async (i: number) => { data[i] = await pool.run<A>('alignData', { path: paths[i], size: 960, crop: 640 }, raw(paths[i])); read++; if (alive()) this.emit('makeProgress', { done: read, total, label: `Reading frame ${read} of ${paths.length}` }); };
+    let ref = -1, R!: A, scale = 1, refLuma!: Float32Array; const setRef = (k: number) => { ref = k; R = data[k]; scale = R.w / R.sw; refLuma = prepLuma(R.small, R.sw, R.sh); };
+    const shiftOf = (d: A, k: number): S => {
+      if (k === ref) return { dx: 0, dy: 0, spread: 0, err: 0, se: 0, ok: true };
+      if (d.w !== R.w || d.h !== R.h) throw new Error(`The frames are not all the same size (${basename(paths[k])} is ${d.w} × ${d.h}, ${basename(paths[ref])} is ${R.w} × ${R.h})`);
+      // Roughly, from the whole reduced picture. This can be led astray: by a subject that moves across a plain background (it is then the
+      // only thing to hold on to), or by a pattern that repeats. So the rough answer is only a starting point.
+      const luma = prepLuma(d.small, d.sw, d.sh); const coarse = estimateShift(refLuma, luma, R.sw, R.sh); const cx = coarse.dx * scale, cy = coarse.dy * scale; const far = Math.hypot(cx, cy) > R.crop * 0.25, near = Math.hypot(cx, cy) < 0.5;
+      // Exactly, on five full-size patches, each started both from "not shifted" and from the rough answer; the rough answer has to explain
+      // a patch clearly better to be believed. The camera's shift is what most patches agree on: a patch with the moving subject in it
+      // says something else and is outvoted.
+      const fine = far ? [] : d.patches.map((p, j) => { const z = estimateShift(R.patches[j], p, R.crop, R.crop); if (near) return z; const c = estimateShift(R.patches[j], p, R.crop, R.crop, { dx: cx, dy: cy }); return c.err < z.err * 0.95 ? c : z; });
+      // A patch has a say only if the two frames have something in common there once lined up. Plain sky has not (each frame holds only
+      // its own noise), and neither has a patch in which the subject is in two different places.
+      const votes = fine.filter((f) => f.shared >= 0.5);
+      if (votes.length >= 3) { const mx = med(votes.map((f) => f.dx)), my = med(votes.map((f) => f.dy)); const agree = votes.filter((f) => Math.hypot(f.dx - mx, f.dy - my) <= 1.5);
+        if (agree.length >= 3 && agree.length * 2 > votes.length) { const dx = agree.reduce((a, f) => a + f.dx, 0) / agree.length, dy = agree.reduce((a, f) => a + f.dy, 0) / agree.length; return { dx, dy, spread: Math.max(...votes.map((f) => Math.hypot(f.dx - dx, f.dy - dy))), err: med(agree.map((f) => f.err)), se: Math.max(...agree.map((f) => f.se)), ok: true }; } }
+      // No agreement on the patches (a large shift, or little to hold on to). The rough answer is used, to whole pixels, only if most of the
+      // reduced picture matches clearly better with it than without; otherwise the frame is taken as it is.
+      const sdx = Math.round(coarse.dx), sdy = Math.round(coarse.dy); const better = (sdx || sdy) && partsBetter(refLuma, luma, R.sw, R.sh, sdx, sdy) >= 5;
+      return better ? { dx: sdx * scale, dy: sdy * scale, spread: 99, err: coarse.err, se: 99, ok: true } : { dx: 0, dy: 0, spread: 99, err: coarse.err, se: 99, ok: false };
+    };
+    // The frames are read side by side, as many at a time as the usage setting allows (the pool sees to that), four handed over at a time.
+    // When the reference frame is known beforehand it is read first, and every other frame is measured against it as soon as it arrives;
+    // its full-size patches are then let go, so that a long series does not sit in memory.
+    if (typeof pick === 'number') { await one(pick); if (!alive()) return null; setRef(pick); }
+    const rest = paths.map((_p, k) => k).filter((k) => k !== ref);
+    for (let i = 0; i < rest.length; i += 4) { const part = rest.slice(i, i + 4); await Promise.all(part.map(one)); if (!alive()) return null; if (ref >= 0) for (const k of part) { shifts[k] = shiftOf(data[k], k); data[k].patches = []; } }
+    if (ref < 0) { setRef((pick as (small: Uint8Array[]) => number)(data.map((d) => d.small))); for (let k = 0; k < data.length; k++) shifts[k] = shiftOf(data[k], k); } else shifts[ref] = shiftOf(R, ref);
+    return { small: data.map((d) => d.small), sw: R.sw, sh: R.sh, w: R.w, h: R.h, shifts, ref };
+  }
+  private room(bytes: number, what: string): void { const free = os.freemem(); if (bytes > free * 0.85) throw new Error(`${what} needs about ${(bytes / 2 ** 30).toFixed(1)} GB of memory and ${(free / 2 ** 30).toFixed(1)} GB are free. Close other programs, or use fewer or smaller frames.`); }
+
+  /**
+   * Super-resolution: the frames of a burst of one still scene become one picture with twice the width and height. Between frames the
+   * camera has moved by a fraction of a pixel (hand-held, or a pixel-shift series), so together the frames sample the scene more finely
+   * than any one of them. Each frame's pixels are put at their true place on a grid twice as fine; the reference frame, enlarged, fills
+   * the places that stay empty. Frames that do not line up to within a third of a pixel everywhere (the camera turned, or something in
+   * the scene moved) are left out.
+   */
+  async superRes(req: { paths: string[]; out: string }): Promise<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; used: number; of: number; skipped: number; filled: number; shifts: number[][] }> {
+    const gen = ++this.makeGen; this.pool.abort('make', 'Cancelled'); const pool = this.pool.scope('make'); const alive = () => gen === this.makeGen; const n = req.paths.length; if (n < 2) throw new Error('Super-resolution needs at least two frames'); if (n > 64) throw new Error('Super-resolution takes at most 64 frames');
+    const none = { state: 'cancelled' as const, width: 0, height: 0, bytes: 0, used: 0, of: n, skipped: 0, filled: 0, shifts: [] as number[][] }; const raw = (p: string) => ({ raw: kindOf(p) === 'raw' });
+    try {
+      const L = await this.lineUp(pool, req.paths, 0, alive, 2 * n + 1); if (!L) return none; const { w, h } = L; const W = 2 * w, H = 2 * h; this.room(W * H * 7 + w * h * 3, 'A picture this large');
+      const sum = new Uint16Array(new SharedArrayBuffer(W * H * 6)), cnt = new Uint8Array(new SharedArrayBuffer(W * H));
+      let used = 1, skipped = 0;
+      for (let k = 0; k < n; k++) { const s = L.shifts[k]; if (k > 0 && s.spread > 0.35) { skipped++; } else { await pool.run('srSplat', { path: req.paths[k], sum, cnt, w, h, dx: s.dx, dy: s.dy }, raw(req.paths[k])); if (k > 0) used++; } if (!alive()) return none; this.emit('makeProgress', { done: n + k + 1, total: 2 * n + 1, label: `Placing frame ${k + 1} of ${n}` }); }
+      const empty = await pool.run<number>('srBase', { path: req.paths[0], sum, cnt, w, h }, raw(req.paths[0])); if (!alive()) return none; const filled = 1 - empty / (W * H); // what no frame reached comes from the first frame, enlarged
+      const bytes = await pool.run<number>('srFinish', { sum, cnt, W, H, out: req.out }); return { state: 'done', width: W, height: H, bytes, used, of: n, skipped, filled, shifts: L.shifts.map((s) => [Math.round(s.dx * 100) / 100, Math.round(s.dy * 100) / 100, Math.round(s.spread * 100) / 100]) };
+    } catch (e: any) { if (!alive() || /Cancelled/.test(String(e?.message))) return none; throw e; }
+  }
+
+  /**
+   * HDR merge by exposure fusion: every part of the picture comes mostly from the exposure that shows it best. The blend is worked out
+   * on reduced copies (band by band, so that no joins show); the fine detail of each exposure is then carried over at full size. The
+   * exposures are lined up by whole pixels first (shift only).
+   */
+  async hdrMerge(req: { paths: string[]; out: string }): Promise<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; used: number; moved: number }> {
+    const gen = ++this.makeGen; this.pool.abort('make', 'Cancelled'); const pool = this.pool.scope('make'); const alive = () => gen === this.makeGen; const n = req.paths.length; if (n < 2) throw new Error('An HDR merge needs at least two exposures'); if (n > 12) throw new Error('An HDR merge takes at most 12 exposures');
+    const none = { state: 'cancelled' as const, width: 0, height: 0, bytes: 0, used: 0, moved: 0 }; const raw = (p: string) => ({ raw: kindOf(p) === 'raw' });
+    try {
+      // the reference is the exposure of middle brightness (it shares the most detail with both ends)
+      const middle = (small: Uint8Array[]) => { const level = small.map((p) => { let t = 0; for (let i = 0; i < p.length; i += 31) t += p[i]; return t; }); return level.map((v, i) => [v, i]).sort((x, y) => x[0] - y[0])[n >> 1][1]; };
+      const L = await this.lineUp(pool, req.paths, middle, alive, 2 * n + 2); if (!L) return none; const { sw, sh, w, h } = L; const scale = w / sw;
+      const sx = L.shifts.map((v) => Math.round(v.dx)), sy = L.shifts.map((v) => Math.round(v.dy)); const small = L.small.map((p, k) => shiftRgb8(p, sw, sh, sx[k] / scale, sy[k] / scale)); const moved = Math.max(...sx.map((v, k) => Math.hypot(v, sy[k])));
+      const fusion = await pool.run<{ fused: Float32Array[]; weights: Float32Array[] }>('hdrSmall', { frames: small, w: sw, h: sh }); if (!alive()) return none; this.emit('makeProgress', { done: n + 1, total: 2 * n + 2, label: 'Blending the exposures' });
+      this.room(w * h * 6 + w * h * 3, 'A picture this large'); const acc = new Int16Array(new SharedArrayBuffer(w * h * 6));
+      for (let k = 0; k < n; k++) { await pool.run('hdrDetail', { path: req.paths[k], acc, w, h, small: small[k], weight: fusion.weights[k], mw: sw, mh: sh, sx: sx[k], sy: sy[k] }, raw(req.paths[k])); if (!alive()) return none; this.emit('makeProgress', { done: n + 2 + k, total: 2 * n + 2, label: `Detail from exposure ${k + 1} of ${n}` }); }
+      const bytes = await pool.run<number>('hdrFinish', { acc, fused: fusion.fused, mw: sw, mh: sh, w, h, out: req.out }); return { state: 'done', width: w, height: h, bytes, used: n, moved };
+    } catch (e: any) { if (!alive() || /Cancelled/.test(String(e?.message))) return none; throw e; }
+  }
+
+  /**
+   * Long exposure from many short ones: the average of the frames, which blurs water and clouds the way a long exposure does. With
+   * `clean`, what moved (people, cars) is left out of the average instead, so the scene comes out empty: per frame, the parts that
+   * differ from the scene's median are skipped. Frames are lined up by whole pixels first (shift only).
+   */
+  async smoothStack(req: { paths: string[]; out: string; clean: boolean }): Promise<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; used: number; moved: number; shift: number }> {
+    const gen = ++this.makeGen; this.pool.abort('make', 'Cancelled'); const pool = this.pool.scope('make'); const alive = () => gen === this.makeGen; const n = req.paths.length; if (n < 2) throw new Error('This needs at least two frames'); if (n > 250) throw new Error('At most 250 frames can be averaged');
+    const none = { state: 'cancelled' as const, width: 0, height: 0, bytes: 0, used: 0, moved: 0, shift: 0 }; const raw = (p: string) => ({ raw: kindOf(p) === 'raw' });
+    try {
+      const L = await this.lineUp(pool, req.paths, 0, alive, 2 * n + 1); if (!L) return none; const { w, h, sw, sh } = L; const scale = w / sw; const sx = L.shifts.map((s) => Math.round(s.dx)), sy = L.shifts.map((s) => Math.round(s.dy)); const small = L.small.map((s, k) => shiftRgb8(s, sw, sh, sx[k] / scale, sy[k] / scale));
+      let masks: Float32Array[] | null = null, moved = 0, fallback: Uint8Array | null = null;
+      if (req.clean) { const m = subjectMasks(small, sw, sh, 1); masks = m.masks; moved = m.moved; fallback = m.background; }
+      this.room(w * h * 7 + w * h * 3, 'A picture this large'); const sum = new Uint16Array(new SharedArrayBuffer(w * h * 6)), cnt = req.clean ? new Uint8Array(new SharedArrayBuffer(w * h)) : null;
+      for (let k = 0; k < n; k++) { await pool.run('accAdd', { path: req.paths[k], sum, cnt, w, h, mask: masks ? masks[k] : null, mw: sw, mh: sh, sx: sx[k], sy: sy[k] }, raw(req.paths[k])); if (!alive()) return none; this.emit('makeProgress', { done: n + k + 1, total: 2 * n + 1, label: `Adding frame ${k + 1} of ${n}` }); }
+      const bytes = await pool.run<number>('accFinish', { sum, cnt, n, w, h, fallback, mw: sw, mh: sh, out: req.out }); return { state: 'done', width: w, height: h, bytes, used: n, moved, shift: Math.max(...sx.map((v, k) => Math.hypot(v, sy[k]))) };
+    } catch (e: any) { if (!alive() || /Cancelled/.test(String(e?.message))) return none; throw e; }
+  }
+
+  /** The last picture of a time-lapse at the full size of the frames: the last frame itself, or (growing and comet trails) everything the video has built up by its end. */
+  async finalStill(req: { paths: string[]; gains: number[]; effect: 'none' | 'grow' | 'comet'; out: string }): Promise<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number }> {
+    const gen = ++this.makeGen; this.pool.abort('make', 'Cancelled'); const pool = this.pool.scope('make'); const alive = () => gen === this.makeGen; const n = req.paths.length; const raw = (p: string) => ({ raw: kindOf(p) === 'raw' }); const none = { state: 'cancelled' as const, width: 0, height: 0, bytes: 0 };
+    try {
+      const list = req.effect === 'none' ? [n - 1] : req.paths.map((_p, i) => i); const { w, h } = await pool.run<{ w: number; h: number }>('psize', { path: req.paths[list[0]] }, raw(req.paths[list[0]])); this.room(w * h * 6, 'A picture this large'); const acc = new Uint8Array(new SharedArrayBuffer(w * h * 3));
+      for (let j = 0; j < list.length; j++) { const k = list[j]; await pool.run('stillAcc', { path: req.paths[k], acc, w, h, gain: req.gains[k] ?? 1, decay: req.effect === 'comet' ? 0.93 : 1, first: j === 0 }, raw(req.paths[k])); if (!alive()) return none; this.emit('makeProgress', { done: j + 1, total: list.length + 1, label: `Full-size picture: frame ${j + 1} of ${list.length}` }); }
+      const bytes = await pool.run<number>('saveRgb', { data: acc, w, h, out: req.out }); return { state: 'done', width: w, height: h, bytes };
     } catch (e: any) { if (!alive() || /Cancelled/.test(String(e?.message))) return none; throw e; }
   }
   /** One frame of a time-lapse as RGBA bytes. */

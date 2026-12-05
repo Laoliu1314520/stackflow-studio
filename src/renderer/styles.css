@@ -281,3 +281,4 @@ button.pill { cursor: default; transition: background var(--t-hover); } button.p
 .coach-facts { display: flex; gap: 28px; flex-wrap: wrap; padding: 16px 20px; border-radius: 20px; } .coach-facts > div { display: grid; gap: 2px; } .coach-facts b { font-size: 16px; font-weight: 560; }
 .coach-card { display: grid; gap: 12px; padding: 18px 20px; border-radius: 20px; }
 .coach-strip { display: grid; grid-template-columns: repeat(8, minmax(0, 110px)); gap: 4px; } .coach-strip .ph-thumb { border-radius: 8px; }
+.tool-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }

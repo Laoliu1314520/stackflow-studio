@@ -69,4 +69,11 @@ SF-101, SF-105, SF-111 and SF-112 were found by the end-to-end and compatibility
 | SF-130 | P1 | The program used all processor threads but one by default and kept its worker threads and their memory while idle. | Fixed in 1.3.0: Medium default, usage setting, idle shutdown. |
 | SF-131 | P2 | Move the rejects removed photographs from the list that were not moved. | Fixed in 1.3.0. |
 | SF-211 | P1 | Pick the best does not judge eyes or expression; faces are found only when looking toward the camera. | Open; stated in the interface. |
-| SF-212 | P2 | Action sequence needs a camera that did not move (no alignment of frames). | Open. |
+| SF-212 | P2 | Action sequence needs a camera that did not move (no alignment of frames). | Fixed in 1.4.0: hand-held frames are lined up first (shift only). |
+| SF-132 | P0 | Pressing Stack while calibration frames were still being read showed a note and did nothing (the cause of the intermittent Deep Sky failure in the Windows tests of 1.3). | Fixed in 1.4.0: Stack waits for them and starts by itself. |
+| SF-133 | P1 | Pick the best rejected the dark frame of an exposure bracket as black, and all but one frame of a time-lapse as look-alikes. | Fixed in 1.4.0: frames taken as a set are kept as a set. |
+| SF-134 | P1 | Lining up frames followed a subject that crossed a plain or repeating background (found while testing the new tools). | Fixed in 1.4.0 before release: a shift counts only when most of the picture agrees on it. |
+| SF-135 | P1 | The first version of super-resolution was no closer to the real scene than one frame enlarged when 4 to 8 frames had arbitrary shifts (found by measuring on real photographs). | Fixed in 1.4.0 before release: samples are shared among the four nearest grid points; 1.0 to 2.7 dB better. |
+| SF-213 | P2 | Super-resolution, HDR merge and Long exposure line frames up by shift only; rotation is not corrected. | Open. |
+| SF-214 | P2 | HDR merge does not remove ghosts of things that moved between exposures. | Open. |
+| SF-215 | P2 | Super-resolution is untested on a real hand-held burst from a high-resolution camera. | Needs the owner's photographs. |

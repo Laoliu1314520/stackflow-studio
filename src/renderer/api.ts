@@ -47,6 +47,10 @@ class EngineClient {
   photoScan = (p: { items: { id: string; path: string }[]; key: string }) => this.call<{ state: 'done' | 'cancelled'; done: number; failed: number }>('photoScan', p); cancelPhotoScan = () => this.call('cancelPhotoScan');
   timeSlice = (p: { paths: string[]; slices: number; direction: 'right' | 'left' | 'down' | 'up'; out: string }) => this.call<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; slices: number }>('timeSlice', p);
   actionSequence = (p: { paths: string[]; out: string }) => this.call<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; used: number; of: number; moved: number }>('actionSequence', p); cancelMake = () => this.call('cancelMake');
+  superRes = (p: { paths: string[]; out: string }) => this.call<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; used: number; of: number; skipped: number; filled: number; shifts: number[][] }>('superRes', p);
+  hdrMerge = (p: { paths: string[]; out: string }) => this.call<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; used: number; moved: number }>('hdrMerge', p);
+  smoothStack = (p: { paths: string[]; out: string; clean: boolean }) => this.call<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number; used: number; moved: number; shift: number }>('smoothStack', p);
+  finalStill = (p: { paths: string[]; gains: number[]; effect: 'none' | 'grow' | 'comet'; out: string }) => this.call<{ state: 'done' | 'cancelled'; width: number; height: number; bytes: number }>('finalStill', p);
   photoPreview = (p: { path: string }) => this.call<{ path: string; width: number; height: number }>('photoPreview', p);
   videoFrame = (p: { path: string; width: number; height: number; gain: number }) => this.call<{ data: ArrayBuffer }>('videoFrame', p); cancelVideo = () => this.call('cancelVideo');
   openView = (src: string, path?: string) => this.call<ViewInfo>('openView', { src, path });

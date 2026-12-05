@@ -47,6 +47,7 @@ export interface Pick {
   id: string; verdict: Verdict; reason: string; /** shots of the same scene share a group number */ group: number; groupSize: number; best: boolean;
   /** What the sharpness judgement looked at, and the figure it used (same scale as `sharp`; 0 when not measured). */
   basis: 'faces' | 'picture' | 'whole picture'; value: number;
+  /** set when the photo belongs to a series that was taken as a set and is kept as one */ set?: SeriesKind | 'focus';
 }
 /** The kind of shoot decides what "the same scene" means, where sharpness is looked for, and how strict exposure is. */
 export type ShootKind = 'general' | 'action' | 'people' | 'landscape' | 'night';
@@ -91,9 +92,18 @@ export function groupSimilar(sorted: Photo[], o: CullOptions = { strictness: 0.5
  * What is judged: whether the picture (or, for people and action, the faces in it) is sharp, how much of it is burnt out, and, among
  * shots of the same scene, which is the sharpest. What is not judged: closed eyes, expression, composition, or, where no face is found,
  * whether the sharp part is the part you meant.
+ *
+ * Frames that were taken as a set are kept as a set and not judged one against the other: an exposure bracket is meant to have a frame
+ * that is too dark and one that is too bright, a focus bracket has its sharp zone somewhere else in every frame, and the frames of a
+ * time-lapse or of a night-sky sequence look alike on purpose. (With the kind of shoot set to night sky every frame is judged on its
+ * stars, as before.)
  */
 export function cull(photos: Photo[], o: CullOptions): Pick[] {
-  const L = cullLimits(o); const kind = o.kind ?? 'general'; const sorted = photos.slice().sort(byTime); const groups = groupSimilar(sorted, o); const out = new Map<string, Pick>();
+  const L = cullLimits(o); const kind = o.kind ?? 'general'; const out = new Map<string, Pick>(); const inSet = new Set<string>(); const sets: { ids: string[]; set: NonNullable<Pick['set']>; reason: string }[] = [];
+  if (kind !== 'night') for (const s of findSeries(photos)) { const n = s.ids.length;
+    const reason = s.kind === 'bracket' ? `One of ${n} frames of an exposure bracket: the dark and the bright frame belong to it` : s.kind === 'interval' ? `One of ${n} frames of a time-lapse sequence` : s.kind === 'night' ? `One of ${n} exposures of a night-sky sequence` : s.kind === 'rapid' && s.sub === 'focus' ? `One of ${n} frames of a focus bracket: each is sharp somewhere else` : '';
+    if (reason) { sets.push({ ids: s.ids, set: s.kind === 'rapid' ? 'focus' : s.kind, reason }); for (const id of s.ids) inSet.add(id); } }
+  const sorted = photos.filter((p) => !inSet.has(p.id)).sort(byTime); const groups = groupSimilar(sorted, o);
   const pct = (v: number) => `${Math.round(v * 100)}%`; const faceKind = kind === 'people' || kind === 'action';
   const hasFace = (p: Photo) => faceKind && !!p.m && (p.m.faces ?? 0) > 0 && (p.m.faceSize ?? 0) >= FACE_MIN && (p.m.faceSharp ?? 0) > 0;
   for (let i = 0; i < sorted.length; ) {
@@ -122,6 +132,8 @@ export function cull(photos: Photo[], o: CullOptions): Pick[] {
     }
     i = j;
   }
+  const byId = new Map(photos.map((p) => [p.id, p])); let g = groups.length ? groups[groups.length - 1] + 1 : 0;
+  for (const s of sets) { for (const id of s.ids) { const p = byId.get(id)!; out.set(id, p.m ? { id, verdict: 'keep', reason: s.reason, group: g, groupSize: s.ids.length, best: false, basis: 'picture', value: p.m.sharp, set: s.set } : { id, verdict: 'maybe', reason: p.error ? `Could not be read: ${p.error}` : 'Not measured yet', group: g, groupSize: s.ids.length, best: false, basis: 'picture', value: 0, set: s.set }); } g++; }
   return photos.map((p) => out.get(p.id)!);
 }
 
@@ -135,7 +147,7 @@ export const isRawPath = (p: string) => /\.(nef|nrw|cr2|cr3|crw|arw|srf|sr2|raf|
 // ---------------------------------------------------------------------------------------------------------------- sorting a shoot
 
 export type SeriesKind = 'night' | 'interval' | 'rapid' | 'bracket' | 'single';
-export interface Series { kind: SeriesKind; ids: string[]; title: string; detail: string; start?: number; end?: number }
+export interface Series { kind: SeriesKind; ids: string[]; title: string; detail: string; start?: number; end?: number; /** what a rapid series is, when the pictures themselves tell: the sharp zone travels (focus bracket), nothing changes (still scene), or the scene changes (action) */ sub?: 'focus' | 'still' | 'action' }
 
 const shutter = (s: number) => (s >= 0.4 ? `${+s.toFixed(s < 10 ? 1 : 0)} s` : `1/${Math.round(1 / s)} s`);
 // Capture times are the camera's own clock reading (stored as if it were UTC), so they are shown without converting to this computer's time zone.
@@ -167,7 +179,15 @@ export function findSeries(photos: Photo[]): Series[] {
     }
     const n = j - i + 1; const exp = m(i).exposure ?? 0; const med = gaps.length ? gaps.slice().sort((a, b) => a - b)[gaps.length >> 1] : 0; const ids = sorted.slice(i, j + 1).map((p) => p.id);
     if (exp >= 4 && n >= 6) { out.push({ kind: 'night', ids, title: 'Night-sky sequence', detail: `${n} exposures of ${shutter(exp)}, ${span(i, j)}`, start: t(i), end: t(j) }); i = j + 1; continue; }
-    if (n >= 3 && med <= 1.5 + exp) { out.push({ kind: 'rapid', ids, title: 'Rapid series', detail: `${n} frames within ${Math.max(1, Math.round((t(j) - t(i)) / 1000 + exp))} s at ${shutter(exp)} (a burst or a focus bracket)`, start: t(i), end: t(j) }); i = j + 1; continue; }
+    if (n >= 3 && med <= 1.5 + exp) {
+      // The capture data cannot tell a burst from a focus bracket; the pictures can, once they have been measured. Same scene throughout and
+      // the sharpest part wandering across it: a focus bracket. Same scene and the sharp part staying put: a burst of a still scene. Otherwise
+      // something in the scene moved: an action burst.
+      const ms = sorted.slice(i, j + 1).map((p) => p.m); let sub: Series['sub']; let what = 'a burst or a focus bracket';
+      if (ms.every((m) => m && m.focus)) { const same = ms.every((m) => hamming(m!.hash, ms[0]!.hash) <= 6); const travel = Math.max(...ms.map((m) => Math.hypot(m!.focus![0] - ms[0]!.focus![0], m!.focus![1] - ms[0]!.focus![1])));
+        sub = !same ? 'action' : travel >= 0.12 ? 'focus' : 'still'; what = sub === 'action' ? 'the scene changes from frame to frame: an action burst' : sub === 'focus' ? 'the scene stays and the sharp zone travels through it: a focus bracket' : 'nothing changes between frames: a burst of a still scene'; }
+      out.push({ kind: 'rapid', ids, title: sub === 'focus' ? 'Focus bracket' : sub === 'action' ? 'Action burst' : sub === 'still' ? 'Burst of a still scene' : 'Rapid series', detail: `${n} frames within ${Math.max(1, Math.round((t(j) - t(i)) / 1000 + exp))} s at ${shutter(exp)} (${what})`, start: t(i), end: t(j), sub }); i = j + 1; continue;
+    }
     if (n >= 8) { out.push({ kind: 'interval', ids, title: 'Time-lapse sequence', detail: `${n} frames, one every ${+med.toFixed(med < 10 ? 1 : 0)} s, ${span(i, j)}`, start: t(i), end: t(j) }); i = j + 1; continue; }
     // 2. only the shutter time changes, quickly
     let k = i; while (k + 1 < sorted.length && k - i < 8 && sameSetup(m(k), m(k + 1)) && m(k).exposure !== undefined && m(k + 1).exposure !== undefined && Math.abs(Math.log2(m(k + 1).exposure! / m(k).exposure!)) >= 0.45 && (t(k + 1) - t(k)) / 1000 <= 2.5 + Math.max(m(k).exposure!, m(k + 1).exposure!) * 1.5) k++;
@@ -183,7 +203,7 @@ export function findSeries(photos: Photo[]): Series[] {
 export const VIDEO_SIZES = { '1080p': { w: 1920, h: 1080, label: 'Full HD, 1920 × 1080' }, '4k': { w: 3840, h: 2160, label: '4K, 3840 × 2160' }, square: { w: 1080, h: 1080, label: 'Square, 1080 × 1080' }, vertical: { w: 1080, h: 1920, label: 'Vertical, 1080 × 1920' } } as const;
 export type VideoSize = keyof typeof VIDEO_SIZES;
 export type TrailEffect = 'none' | 'grow' | 'comet';
-export interface TimelapseSettings { size: VideoSize; fps: number; deflicker: boolean; effect: TrailEffect }
+export interface TimelapseSettings { size: VideoSize; fps: number; deflicker: boolean; effect: TrailEffect; /** also save the last frame at full size (absent = yes) */ still?: boolean }
 export const TIMELAPSE_DEFAULTS: TimelapseSettings = { size: '1080p', fps: 24, deflicker: true, effect: 'none' };
 
 /**

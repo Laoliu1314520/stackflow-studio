@@ -48,7 +48,7 @@ export interface State {
 }
 
 const TRAIL_REASON = /^(?:\d+ )?(?:airplane|satellite) trails?(?: and (?:\d+ )?(?:airplane|satellite) trails?)?$/i;
-let toastId = 1; let lastCommit = 0; let scanning: Promise<boolean> | null = null; let scanningKey = ''; let scanTimer: ReturnType<typeof setTimeout> | null = null; let pendingAlt: { label: string; settings: StackSettings } | null = null;
+let stackWaiting = false; let toastId = 1; let lastCommit = 0; let scanning: Promise<boolean> | null = null; let scanningKey = ''; let scanTimer: ReturnType<typeof setTimeout> | null = null; let pendingAlt: { label: string; settings: StackSettings } | null = null;
 const natural = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
 const uid = () => crypto.randomUUID();
 const KIND_ORDER: FrameKind[] = ['light', 'dark', 'flat', 'bias'];
@@ -242,11 +242,18 @@ export const useApp = create<State>((set, get) => {
 
     async startStack() {
       const p = get().project; if (!p || get().job?.state === 'running') return;
-      if (p.frames.some((f) => f.status === 'pending')) { get().toast('info', 'Still reading your files. Stacking can start in a moment.'); return; }
+      // The button is live as soon as the light frames are read; darks, flats and bias frames may still be on their way (on a slow disk they
+      // can take a while). Stack then waits for them and starts by itself, instead of answering with a note and doing nothing.
+      if (p.frames.some((f) => f.status === 'pending')) {
+        if (stackWaiting) return; stackWaiting = true; get().toast('info', 'Still reading your files. Stacking starts as soon as they are read.');
+        try { for (let t = 0; t < 4500 && get().project?.id === p.id && get().project!.frames.some((f) => f.status === 'pending'); t++) await new Promise((r) => setTimeout(r, 200)); } finally { stackWaiting = false; }
+        if (get().project?.id !== p.id || get().job?.state === 'running') return;
+        if (get().project!.frames.some((f) => f.status === 'pending')) { get().toast('warn', 'Your files are still being read, so nothing was stacked yet. Press Stack again when the library shows them all.'); return; }
+      }
       // Trails are looked for before anything is stacked, so that frames with a trail can be left out or have it erased.
       // A check that is already running may be stopped and started again when the project changes under it (files still arriving, a setting
       // moved). Stack waits for a check that matches the project as it is now, instead of giving up quietly when the first one was stopped.
-      if (needsScan(p) || get().scan) {
+      if (needsScan(get().project) || get().scan) {
         get().toast('info', 'Checking the frames for trails first. Stacking starts right after.');
         for (let tries = 0; tries < 6 && (needsScan(get().project) || get().scan); tries++) { const ok = await get().runScan(); if (get().job?.state === 'running' || get().project?.id !== p.id) return; if (!ok && !needsScan(get().project)) break; }
         if (needsScan(get().project)) { get().toast('warn', 'The frames could not be checked for trails, so nothing was stacked. Press Stack again; if this repeats, set “Exposures with a trail” so that trails are not looked for.'); return; }

@@ -10,7 +10,7 @@ import { quickselect } from './image';
  * them. "Differs" means: by more than six times the typical frame-to-frame difference (noise), and by at least 10% of full brightness.
  * Small specks are dropped, the rest is grown by two pixels and given a soft edge.
  */
-export function subjectMasks(frames: Uint8Array[], w: number, h: number, overlap = 0.15): { masks: Float32Array[]; chosen: number[]; moved: number } {
+export function subjectMasks(frames: Uint8Array[], w: number, h: number, overlap = 0.15): { masks: Float32Array[]; chosen: number[]; moved: number; /** the scene without what moved (reduced size) */ background: Uint8Array } {
   const n = frames.length, px = w * h; const bg = new Uint8Array(px * 3); const buf = new Float32Array(n);
   for (let i = 0; i < px * 3; i++) { for (let k = 0; k < n; k++) buf[k] = frames[k][i]; bg[i] = quickselect(buf, n >> 1, n); }
   // noise: the median absolute difference from the background, over a sample of pixels of all frames
@@ -31,5 +31,5 @@ export function subjectMasks(frames: Uint8Array[], w: number, h: number, overlap
   }
   const moved = area.filter((a) => a > 0).length; const chosen = [0]; const taken = Uint8Array.from(hard[0]);
   for (let k = 1; k < n; k++) { if (!area[k]) continue; let both = 0; for (let i = 0; i < px; i++) if (hard[k][i] && taken[i]) both++; if (both > overlap * area[k]) continue; chosen.push(k); for (let i = 0; i < px; i++) if (hard[k][i]) taken[i] = 1; }
-  return { masks, chosen, moved };
+  return { masks, chosen, moved, background: bg };
 }

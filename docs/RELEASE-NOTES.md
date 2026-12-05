@@ -1,6 +1,41 @@
-# StackFlow Studio 1.3.0 — Release notes
+# StackFlow Studio 1.4.0 — Release notes
 
-Version 1.3.0, built 5 December 2026. Projects from 1.2, 1.1 and 0.1.0 open in 1.3.0.
+Version 1.4.0, built 5 December 2026. Projects from 1.3, 1.2, 1.1 and 0.1.0 open in 1.4.0.
+
+## Three new tools
+
+- **Super-resolution.** A burst of one still scene (hand-held, or a pixel-shift series) becomes a picture with twice the width and twice the height: 45 megapixels become 180. The frames are lined up to within a tenth of a pixel; frames that do not line up are left out and counted. On frames made from three real pictures, eight frames came 2.6 to 4.1 dB closer to the real scene than one frame enlarged.
+- **HDR merge.** An exposure bracket becomes one picture with detail in the brightest and the darkest parts, blended so that it looks like a photograph. Sort a shoot offers *Merge as HDR* on every bracket it finds.
+- **Long exposure.** Many short frames are averaged into one long exposure with smooth water and clouds; or, with *Remove it*, everything that moved is left out and the scene comes out empty.
+
+## Time-lapse: the last frame as a picture
+
+*Make a time-lapse* now also saves the last picture of the video as a JPEG at the full size of your frames (on by default). With growing star trails that is the finished star-trail picture of the whole sequence.
+
+## More adjustments
+
+Seven new controls in *Tone and colour grading*: **Midtones**, **Fade**, **Hue**, and a colour with an amount for the **shadows** and for the **highlights** (colour grading). They are non-destructive, undoable, and the viewer and the exported file agree (checked on every start of the test suite).
+
+## Recognition
+
+- **Pick the best** keeps sets together. The frames of an exposure bracket, a focus bracket, a time-lapse or a night-sky sequence are no longer judged against each other. Before, the dark frame of a bracket was rejected as "almost entirely black", and all but one frame of a time-lapse as look-alikes.
+- **Sort a shoot** tells a focus bracket from a burst of a still scene and from an action burst, by looking at the pictures, and offers the fitting tool for each.
+- **Action sequence** and **Long exposure** line up hand-held frames before looking for what moved. A shift counts only when most of the picture agrees on it: a subject crossing a plain sky, or a repeating pattern, no longer drags the frames along.
+
+## Fixed
+
+- **Stack did nothing while calibration frames were still being read.** The button was live as soon as the light frames were read; pressing it while darks, flats or bias frames were still on their way showed a note and nothing else. Stack now waits for them and starts by itself. (This was the cause of an intermittent failure of the Deep Sky step in the Windows tests of 1.3.)
+- Sizes below 1 MB are shown in KB instead of "0.0 MB".
+
+## Lighter and faster
+
+- The frames of a merge are read side by side, as many at a time as the *Use of this computer* setting allows, and each is measured as soon as it arrives; a long series no longer waits in memory.
+
+## What has not been tested
+
+Nothing in this version has been run on your own computer or on your own photographs by me. The new tools are tested on computed pictures with known answers, on a real exposure bracket (eight exposures of the Memorial Church set), and on frames made from three real pictures for the super-resolution measurement; not on a real hand-held burst from a 45-megapixel camera. See the known limitations.
+
+# New in 1.3.0
 
 ## Lighter on the computer
 

@@ -10,13 +10,17 @@ import { AnimatedSegmentedControl, GlassCard, GlassDropdown, GlassProgressBar, G
 import { useApp } from './store';
 import { encodeVideo, pickFormat } from './video';
 
-export type Tool = 'cull' | 'sort' | 'timelapse' | 'coach' | 'slice' | 'action';
+export type Tool = 'cull' | 'sort' | 'timelapse' | 'coach' | 'slice' | 'action' | 'superres' | 'hdr' | 'smooth';
+type PictureKind = 'slice' | 'action' | 'superres' | 'hdr' | 'smooth';
 export const TOOLS: Record<Tool, { title: string; blurb: string; lead: string }> = {
   cull: { title: 'Pick the best', blurb: 'Finds the blurred and burnt-out shots, and the sharpest of every group of similar ones.', lead: 'Choose a folder from a shoot. Every photograph is measured for sharpness and exposure, shots of the same scene are compared, and each gets a verdict with the reason. You can overrule any of them before anything happens to a file.' },
   sort: { title: 'Sort a shoot', blurb: 'Finds the star-trail runs, time-lapses, bursts and brackets in a card full of files.', lead: 'Choose the folder you copied from the card. The capture times and settings show which files belong together; each series can be opened in the right workspace or copied into a folder of its own.' },
   coach: { title: 'Shoot coach', blurb: 'Reads a finished shoot and tells you which settings went with the shots that failed.', lead: 'Choose the folder of a shoot. The coach counts which shutter speeds, focus results and exposures went with the pictures that did not work, and says what to change next time. Every statement is a count over your own photographs.' },
   slice: { title: 'Time slice', blurb: 'One picture that runs through time: each band comes from a later frame of a sequence.', lead: 'Choose the frames of a sequence taken from one spot (a sunset, dusk over a city, a tide). The picture is cut into bands, and each band is taken from a later frame, so day turns to night across a single image.' },
   action: { title: 'Action sequence', blurb: 'A burst becomes one picture with the moving subject at every stage of the move.', lead: 'Choose the frames of a burst taken without moving the camera (a jump, a skateboard trick, a dive). The moving subject is found in each frame and placed into one picture, once per frame.' },
+  superres: { title: 'Super-resolution', blurb: 'A burst of one still scene becomes a picture with twice the width and height: 45 megapixels become 180.', lead: 'Choose 4 to 32 frames of one still scene, taken in a burst by hand or as a pixel-shift series. Between frames the camera has moved by a fraction of a pixel, so together they hold finer detail than any one of them. The frames are lined up to within a tenth of a pixel and placed on a grid twice as fine.' },
+  hdr: { title: 'HDR merge', blurb: 'An exposure bracket becomes one picture with detail in the brightest and the darkest parts.', lead: 'Choose the frames of an exposure bracket (2 to 12). Every part of the picture is taken mostly from the exposure that shows it best, and the joins are blended so that they do not show. The result looks like a photograph, not like an effect.' },
+  smooth: { title: 'Long exposure', blurb: 'Many short frames become one long exposure with silky water, or a scene with the passers-by removed.', lead: 'Choose a series of frames of one scene. Averaged, they look like one long exposure: water and clouds turn smooth, without a filter on the lens. Or have everything that moved left out, and the square comes out empty.' },
   timelapse: { title: 'Make a time-lapse', blurb: 'Turns a sequence into a video, with the flicker taken out and star trails that grow if you like.', lead: 'Choose the frames of a sequence. They are played in the order they were taken; frames that are brighter or darker than their neighbours are evened out.' },
 };
 const dirOf = (p: string) => p.slice(0, Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'))); const sepOf = (p: string) => (p.includes('\\') ? '\\' : '/'); const baseOf = (p: string) => p.slice(Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\')) + 1);
@@ -26,19 +30,19 @@ interface VideoResult { path: string; bytes: number; frames: number; seconds: nu
 interface ToolsState {
   tool: Tool; photos: Photo[]; key: string; progress: { done: number; total: number } | null; failed: number;
   strictness: number; kind: ShootKind; override: Record<string, Verdict>; filter: 'all' | Verdict; compare: { a: string; b: string } | null; big: Record<string, { path: string; width: number; height: number }>;
-  slices: number; sliceDir: 'right' | 'left' | 'down' | 'up'; make: { done: number; total: number; label: string } | null; made: { path: string; text: string; view?: string } | null;
+  slices: number; sliceDir: 'right' | 'left' | 'down' | 'up'; clean: boolean; make: { done: number; total: number; label: string } | null; made: { path: string; text: string; view?: string } | null;
   tl: TimelapseSettings; video: { done: number; total: number } | null; videoResult: VideoResult | null; previewTick: number;
   open(tool: Tool, paths?: string[]): Promise<void>; choose(kind: 'folder' | 'files'): Promise<void>; load(paths: string[]): Promise<void>; clear(): void;
   setOverride(id: string, v: Verdict | null): void; set(p: Partial<ToolsState>): void;
   copyKeepers(): Promise<void>; moveRejects(): Promise<void>; writeLabels(): Promise<void>; copySeries(s: Series): Promise<void>; openIn(mode: Mode, s: Series): Promise<void>;
-  makeVideo(): Promise<void>; cancelVideo(): void; openCompare(id: string): void; loadBig(id: string): Promise<void>; makePicture(kind: 'slice' | 'action'): Promise<void>; cancelMake(): void;
+  makeVideo(): Promise<void>; cancelVideo(): void; openCompare(id: string): void; loadBig(id: string): Promise<void>; makePicture(kind: PictureKind): Promise<void>; cancelMake(): void;
 }
 let seq = 0; let stopVideo = false; const preview: { data: Uint8ClampedArray | null; w: number; h: number } = { data: null, w: 0, h: 0 };
 const toast = (kind: 'info' | 'success' | 'warn' | 'error', text: string, action?: { label: string; run: () => void }) => useApp.getState().toast(kind, text, action);
 const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 
 export const useTools = create<ToolsState>((set, get) => ({
-  tool: 'cull', photos: [], key: '', progress: null, failed: 0, strictness: 0.5, kind: 'general', override: {}, filter: 'all', compare: null, big: {}, slices: 24, sliceDir: 'right', make: null, made: null, tl: { ...TIMELAPSE_DEFAULTS }, video: null, videoResult: null, previewTick: 0,
+  tool: 'cull', photos: [], key: '', progress: null, failed: 0, strictness: 0.5, kind: 'general', override: {}, filter: 'all', compare: null, big: {}, slices: 24, sliceDir: 'right', clean: false, make: null, made: null, tl: { ...TIMELAPSE_DEFAULTS }, video: null, videoResult: null, previewTick: 0,
   set: (p) => set(p),
   async open(tool, paths) { set({ tool, videoResult: null, made: null, compare: null, filter: 'all' }); useApp.getState().set({ view: 'tools' }); if (paths) await get().load(paths); },
   async choose(kind) { const picked = kind === 'folder' ? await sf.openFolder() : await sf.openImages('Choose photographs'); if (picked.length) await get().load(await sf.expandPaths(picked)); },
@@ -94,7 +98,14 @@ export const useTools = create<ToolsState>((set, get) => ({
         },
         onProgress: (done, total) => set({ video: { done, total }, previewTick: get().previewTick + 1 }) }, format, { write: (position, data) => sf.videoWrite(id, position, data) });
       keep = !stopVideo && r.frames === frames.length; const bytes = await sf.videoClose(id, keep);
-      if (keep) { set({ videoResult: { path, bytes, frames: r.frames, seconds: r.duration, width: w, height: h, fps, format: format.label } }); toast('success', `Time-lapse saved: ${baseOf(path)}`, { label: 'Show in folder', run: () => void sf.showInFolder(path) }); }
+      if (keep) {
+        let still = '';
+        if (st.tl.still !== false) { // the last picture of the video, at the full size of the frames
+          const out = path.replace(/\.(mp4|webm)$/i, '') + ' - last frame.jpg'; set({ make: { done: 0, total: 1, label: 'Full-size picture of the last frame' } });
+          try { const fr = await engine.finalStill({ paths: frames.map((p) => p.path), gains, effect, out }); if (fr.state === 'done') still = ` Last frame saved as ${baseOf(out)}, ${fr.width} × ${fr.height}, ${fr.bytes < 1048576 ? `${Math.max(1, Math.round(fr.bytes / 1024))} KB` : `${(fr.bytes / 1048576).toFixed(1)} MB`}.`; } catch (e: any) { toast('warn', `The video was saved, but the full-size last frame could not be: ${e?.message ?? e}`); } finally { set({ make: null }); }
+        }
+        set({ videoResult: { path, bytes, frames: r.frames, seconds: r.duration, width: w, height: h, fps, format: format.label + '.' + still } }); toast('success', `Time-lapse saved: ${baseOf(path)}`, { label: 'Show in folder', run: () => void sf.showInFolder(path) });
+      }
       else toast('info', 'Cancelled. No video file was left behind.');
     } catch (e: any) { await sf.videoClose(id, false).catch(() => 0); if (stopVideo) toast('info', 'Cancelled. No video file was left behind.'); else toast('error', `The video could not be made: ${e?.message ?? e}`); }
     finally { set({ video: null }); }
@@ -108,17 +119,23 @@ export const useTools = create<ToolsState>((set, get) => ({
   },
   async loadBig(id) { if (get().big[id]) return; const p = get().photos.find((x) => x.id === id); if (!p || p.error) return; try { const r = await engine.photoPreview({ path: p.path }); set({ big: { ...get().big, [id]: r } }); } catch { /* the small picture stays */ } },
   async makePicture(kind) {
-    const frames = get().photos.filter((p) => !p.error).sort(byTime); if (frames.length < (kind === 'slice' ? 2 : 3) || get().make) return;
-    const path = await sf.save({ title: kind === 'slice' ? 'Save the time slice' : 'Save the action sequence', defaultName: kind === 'slice' ? 'Time slice.jpg' : 'Action sequence.jpg', ext: 'jpg', label: 'JPEG picture' }); if (!path) return;
-    set({ make: { done: 0, total: 1, label: 'Starting' }, made: null });
+    const frames = get().photos.filter((p) => !p.error).sort(byTime); if (frames.length < (kind === 'action' ? 3 : 2) || get().make) return; const paths = frames.map((p) => p.path);
+    const NAME: Record<PictureKind, string> = { slice: 'Time slice', action: 'Action sequence', superres: 'Super-resolution', hdr: 'HDR merge', smooth: get().clean ? 'Clean scene' : 'Long exposure' };
+    const path = await sf.save({ title: `Save the ${NAME[kind].toLowerCase()} picture`, defaultName: `${NAME[kind]}.jpg`, ext: 'jpg', label: 'JPEG picture' }); if (!path) return;
+    set({ make: { done: 0, total: 1, label: 'Starting' }, made: null }); const mb = (b: number) => (b < 1048576 ? `${Math.max(1, Math.round(b / 1024))} KB` : `${(b / 1048576).toFixed(1)} MB`); const mp = (w: number, h: number) => `${((w * h) / 1e6).toFixed(w * h >= 1e7 ? 0 : 1)} megapixels`;
+    const cancelled = () => { toast('info', 'Cancelled. No picture was saved.'); };
     try {
-      const mb = (b: number) => `${(b / 1048576).toFixed(1)} MB`;
-      if (kind === 'slice') { const r = await engine.timeSlice({ paths: frames.map((p) => p.path), slices: get().slices, direction: get().sliceDir, out: path }); if (r.state !== 'done') { toast('info', 'Cancelled. No picture was saved.'); return; }
-        set({ made: { path, text: `Saved ${baseOf(path)}: ${r.width} × ${r.height}, ${r.slices} slices from ${frames.length} frames, ${mb(r.bytes)}.` } }); }
-      else { const r = await engine.actionSequence({ paths: frames.map((p) => p.path), out: path }); if (r.state !== 'done') { toast('info', 'Cancelled. No picture was saved.'); return; }
-        set({ made: { path, text: `Saved ${baseOf(path)}: ${r.width} × ${r.height}, ${mb(r.bytes)}. The subject was found moving in ${r.moved} of ${r.of} frames and placed ${r.used} time${r.used === 1 ? '' : 's'}${r.used < r.moved ? ' (frames where it would have covered an earlier position were left out)' : ''}.` } });
-        if (r.used < 2) toast('warn', 'Nothing was found moving from frame to frame, so the picture is just the first frame. This needs a subject that changes place and a camera that does not.'); }
-      toast('success', `Saved ${baseOf(path)}`, { label: 'Show in folder', run: () => void sf.showInFolder(path) });
+      let text = '';
+      if (kind === 'slice') { const r = await engine.timeSlice({ paths, slices: get().slices, direction: get().sliceDir, out: path }); if (r.state !== 'done') return cancelled(); text = `Saved ${baseOf(path)}: ${r.width} × ${r.height}, ${r.slices} slices from ${frames.length} frames, ${mb(r.bytes)}.`; }
+      else if (kind === 'action') { const r = await engine.actionSequence({ paths, out: path }); if (r.state !== 'done') return cancelled();
+        text = `Saved ${baseOf(path)}: ${r.width} × ${r.height}, ${mb(r.bytes)}. The subject was found moving in ${r.moved} of ${r.of} frames and placed ${r.used} time${r.used === 1 ? '' : 's'}${r.used < r.moved ? ' (frames where it would have covered an earlier position were left out)' : ''}.`;
+        if (r.used < 2) toast('warn', 'Nothing was found moving from frame to frame, so the picture is just the first frame. This needs a subject that changes place.'); }
+      else if (kind === 'superres') { const r = await engine.superRes({ paths, out: path }); if (r.state !== 'done') return cancelled(); const far = Math.max(0, ...r.shifts.map((v) => Math.hypot(v[0], v[1])));
+        text = `Saved ${baseOf(path)}: ${r.width} × ${r.height} (${mp(r.width, r.height)}), ${mb(r.bytes)}. ${r.used} of ${r.of} frames used${r.skipped ? `; ${r.skipped} left out because they did not line up (the camera turned, or something moved)` : ''}. ${r.filled >= 0.995 ? 'Every point of the fine grid was filled from real samples' : `${Math.round(r.filled * 100)}% of the fine grid was filled from real samples; the rest comes from the first frame, enlarged`}. Largest shift between frames: ${far.toFixed(1)} pixels.`;
+        if (r.filled < 0.6) toast('warn', `Only ${Math.round(r.filled * 100)}% of the larger picture comes from real detail. The frames hardly differ in position (a camera locked on a tripod without pixel shift), or too few lined up. The picture is larger, but not much sharper than one frame enlarged.`); }
+      else if (kind === 'hdr') { const r = await engine.hdrMerge({ paths, out: path }); if (r.state !== 'done') return cancelled(); text = `Saved ${baseOf(path)}: ${r.width} × ${r.height}, ${mb(r.bytes)}, from ${r.used} exposures${r.moved >= 1 ? `, lined up (largest shift ${Math.round(r.moved)} pixels)` : ''}.`; }
+      else { const r = await engine.smoothStack({ paths, out: path, clean: get().clean }); if (r.state !== 'done') return cancelled(); text = `Saved ${baseOf(path)}: ${r.width} × ${r.height}, ${mb(r.bytes)}, from ${r.used} frames${r.shift >= 1 ? `, lined up (largest shift ${Math.round(r.shift)} pixels)` : ''}${get().clean ? `. Something moved in ${r.moved} of them and was left out` : ''}.`; }
+      set({ made: { path, text } }); toast('success', `Saved ${baseOf(path)}`, { label: 'Show in folder', run: () => void sf.showInFolder(path) });
       try { const v = await engine.photoPreview({ path }); if (get().made?.path === path) set({ made: { ...get().made!, view: v.path } }); } catch { /* no preview */ }
     } catch (e: any) { toast('error', `The picture could not be made: ${e?.message ?? e}`); }
     finally { set({ make: null }); }
@@ -174,7 +191,7 @@ function CullTool() {
           </div>
         </GlassCard>))}</div>
       <GlassCard flat className="tool-actions">
-        <div className="hint" style={{ maxWidth: '64ch' }}>Judged: sharpness (on the faces, where the kind of shoot says so and faces look toward the camera), burnt-out areas, and which of several similar shots is sharpest. Not judged: closed eyes, expression, composition. Nothing here deletes a photograph.</div>
+        <div className="hint" style={{ maxWidth: '64ch' }}>Judged: sharpness (on the faces, where the kind of shoot says so and faces look toward the camera), burnt-out areas, and which of several similar shots is sharpest. Frames taken as a set (an exposure bracket, a focus bracket, a time-lapse or a night-sky sequence) are kept together. Not judged: closed eyes, expression, composition. Nothing here deletes a photograph.</div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <LiquidGlassButton disabled={busy || raws === 0} tip={raws ? 'Writes a small .xmp file beside each raw file; Lightroom and Bridge show its colour label. Existing .xmp files are left alone.' : 'Only for raw files'} data-testid="cull-labels" onClick={() => t.writeLabels()}>Write colour labels for Lightroom</LiquidGlassButton>
           <LiquidGlassButton disabled={busy || n('reject') === 0} data-testid="cull-move" onClick={() => t.moveRejects()}>Move the rejects to a subfolder</LiquidGlassButton>
@@ -230,7 +247,7 @@ function Compare({ all }: { all: Decided[] }) {
     </motion.div>);
 }
 
-const ACTIONS: Record<Series['kind'], string> = { night: 'Stack it as star trails or deep sky, or turn it into a time-lapse.', interval: 'Turn it into a time-lapse.', rapid: 'If it is a focus bracket, stack it in Macro Focus; if it is a burst, pick the best frame.', bracket: 'StackFlow does not merge exposure brackets. Copy the frames into their own folder for your HDR program.', single: 'Pick the best of them.' };
+const ACTIONS: Record<Series['kind'], string> = { night: 'Stack it as star trails or deep sky, or turn it into a time-lapse.', interval: 'Turn it into a time-lapse.', rapid: 'A focus bracket is stacked in Macro Focus; from a burst, pick the best frame, or merge it.', bracket: 'Merge it into one picture with detail in the bright and the dark parts.', single: 'Pick the best of them.' };
 function SortTool() {
   const t = useTools(); const series = useMemo(() => (t.progress ? [] : findSeries(t.photos)), [t.photos, t.progress]); const byId = useMemo(() => new Map(t.photos.map((p) => [p.id, p])), [t.photos]);
   return (<>
@@ -244,10 +261,13 @@ function SortTool() {
           <div className="series-body"><h3>{s.title}</h3><div className="num" data-testid="series-detail">{s.detail}</div><div className="hint">{ACTIONS[s.kind]}</div></div>
           <div className="series-actions">
             {s.kind === 'night' && <><LiquidGlassButton variant="primary" onClick={() => t.openIn('trails', s)}>Open in Star Trails</LiquidGlassButton><LiquidGlassButton onClick={() => t.openIn('deepsky', s)}>Open in Deep Sky</LiquidGlassButton></>}
-            {s.kind === 'rapid' && <LiquidGlassButton variant="primary" onClick={() => t.openIn('macro', s)}>Open in Macro Focus</LiquidGlassButton>}
+            {s.kind === 'rapid' && s.sub !== 'action' && s.sub !== 'still' && <LiquidGlassButton variant="primary" onClick={() => t.openIn('macro', s)}>Open in Macro Focus</LiquidGlassButton>}
+            {s.kind === 'rapid' && s.sub === 'still' && <><LiquidGlassButton variant="primary" onClick={() => t.open('superres', ph.map((p) => p.path))}>Super-resolution</LiquidGlassButton><LiquidGlassButton onClick={() => t.open('smooth', ph.map((p) => p.path))}>Long exposure</LiquidGlassButton></>}
+            {s.kind === 'rapid' && s.sub === 'action' && <LiquidGlassButton variant="primary" onClick={() => t.open('action', ph.map((p) => p.path))}>Action sequence</LiquidGlassButton>}
             {(s.kind === 'night' || s.kind === 'interval') && <LiquidGlassButton variant={s.kind === 'interval' ? 'primary' : 'glass'} data-testid="series-timelapse" onClick={sub}>Make a time-lapse</LiquidGlassButton>}
-            {(s.kind === 'rapid' || s.kind === 'single') && <LiquidGlassButton variant={s.kind === 'single' ? 'primary' : 'glass'} onClick={sub}>Pick the best</LiquidGlassButton>}
-            {s.kind !== 'single' && <LiquidGlassButton variant={s.kind === 'bracket' ? 'primary' : 'ghost'} data-testid="series-copy" onClick={() => t.copySeries(s)}>Copy to its own folder</LiquidGlassButton>}
+            {((s.kind === 'rapid' && s.sub !== 'focus') || s.kind === 'single') && <LiquidGlassButton variant={s.kind === 'single' ? 'primary' : 'glass'} onClick={sub}>Pick the best</LiquidGlassButton>}
+            {s.kind === 'bracket' && <LiquidGlassButton variant="primary" data-testid="series-hdr" onClick={() => t.open('hdr', ph.map((p) => p.path))}>Merge as HDR</LiquidGlassButton>}
+            {s.kind !== 'single' && <LiquidGlassButton variant="ghost" data-testid="series-copy" onClick={() => t.copySeries(s)}>Copy to its own folder</LiquidGlassButton>}
           </div>
         </GlassCard>); })}</div>}
     {!t.progress && t.photos.length > 0 && <div className="hint" style={{ maxWidth: '70ch' }}>How series are told apart: six or more exposures of 4 s or longer with the same settings at a steady rhythm are a night-sky sequence; eight or more shorter ones are a time-lapse; three or more within about a second of each other are a rapid series; three to nine where only the shutter time changes are an exposure bracket. Panoramas are not recognised.</div>}
@@ -263,14 +283,15 @@ function TimelapseTool() {
     <Measuring />
     {frames.length > 1 && <div className="tl">
       <GlassCard flat className="tl-view"><div className="tl-stage" style={{ aspectRatio: `${size.w} / ${size.h}` }}>{t.video || r ? <canvas ref={canvas} data-testid="tl-canvas" /> : frames[0].thumb ? <img src={mediaUrl(frames[0].thumb)} alt="" draggable={false} /> : null}</div>
-        {t.video ? <div data-testid="tl-progress"><GlassProgressBar value={t.video.done / t.video.total} label={`Encoding frame ${Math.min(t.video.done + 1, t.video.total)} of ${t.video.total}`} /></div>
-          : r ? <div className="num" data-testid="tl-result">Saved <b>{baseOf(r.path)}</b>: {r.width} × {r.height}, {r.fps} frames per second, {r.seconds.toFixed(1)} s, {(r.bytes / 1048576).toFixed(1)} MB, {r.format}.</div>
+        {t.video ? <div data-testid="tl-progress"><GlassProgressBar value={t.make ? (t.make.total ? t.make.done / t.make.total : 0) : t.video.done / t.video.total} label={t.make ? t.make.label : `Encoding frame ${Math.min(t.video.done + 1, t.video.total)} of ${t.video.total}`} /></div>
+          : r ? <div className="num" data-testid="tl-result">Saved <b>{baseOf(r.path)}</b>: {r.width} × {r.height}, {r.fps} frames per second, {r.seconds.toFixed(1)} s, {(r.bytes / 1048576).toFixed(1)} MB, {r.format}</div>
             : <div className="hint num" data-testid="tl-summary">{frames.length} frames make {secs.toFixed(1)} s of video at {t.tl.fps} frames per second. The picture fills the frame; what does not fit its shape is cropped evenly from the edges.</div>}
       </GlassCard>
       <GlassCard flat className="tl-side">
         <GlassDropdown label="Video size" value={t.tl.size} onChange={(v: VideoSize) => setTl({ size: v })} options={(Object.keys(VIDEO_SIZES) as VideoSize[]).map((k) => ({ value: k, label: VIDEO_SIZES[k].label }))} disabled={!!t.video} />
         <div className="tl-field"><span>Frames per second</span><AnimatedSegmentedControl label="Frames per second" value={String(t.tl.fps)} onChange={(v) => setTl({ fps: Number(v) })} options={['24', '25', '30', '60'].map((v) => ({ value: v, label: v }))} /></div>
         <GlassToggle label="Take out the flicker" hint="Brings each frame to the brightness of the frames around it. A slow change such as a sunset stays." checked={t.tl.deflicker} onChange={(v) => setTl({ deflicker: v })} disabled={!!t.video} />
+        <GlassToggle label="Also save the last frame as a picture" hint="A JPEG at the full size of your frames, beside the video. With growing trails it is the finished star-trail picture; it is not cropped to the video's shape." checked={t.tl.still !== false} onChange={(v) => setTl({ still: v })} disabled={!!t.video} />
         <div className="tl-field"><span>Star trails in the video</span><AnimatedSegmentedControl label="Star trails in the video" value={t.tl.effect} onChange={(v: TrailEffect) => setTl({ effect: v })} options={[{ value: 'none', label: 'None', tip: 'Each frame as it was taken' }, { value: 'grow', label: 'Growing', tip: 'Every frame keeps the brightest of all frames so far: the trails grow through the video' }, { value: 'comet', label: 'Comet', tip: 'Like growing trails, but older light fades: each star draws a short tail' }]} /><div className="hint">{t.tl.effect === 'grow' ? 'Each frame keeps the brightest of all frames so far, so the trails grow through the video.' : t.tl.effect === 'comet' ? 'Like growing trails, but older light fades: every star draws a short tail.' : 'Each frame is shown as it was taken.'}</div></div>
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 6 }}>
           {r && !t.video && <LiquidGlassButton variant="ghost" onClick={() => sf.showInFolder(r.path)}>Show in folder</LiquidGlassButton>}
@@ -300,22 +321,29 @@ function CoachTool() {
   </>);
 }
 
-function PictureTool({ kind }: { kind: 'slice' | 'action' }) {
-  const t = useTools(); const frames = useMemo(() => t.photos.filter((p) => !p.error).sort(byTime), [t.photos]); const need = kind === 'slice' ? 2 : 3; const r = t.made;
+function PictureTool({ kind }: { kind: PictureKind }) {
+  const t = useTools(); const frames = useMemo(() => t.photos.filter((p) => !p.error).sort(byTime), [t.photos]); const need = kind === 'action' ? 3 : 2; const r = t.made; const W = frames[0]?.meta?.width ?? 0, H = frames[0]?.meta?.height ?? 0;
+  const EMPTY: Record<PictureKind, string> = { slice: 'Drop the frames of a sequence taken from one spot here, or choose its folder.', action: 'Drop the frames of one burst here, or choose them. Small hand movement between frames is corrected.', superres: 'Drop the frames of a burst of one still scene here, or choose them.', hdr: 'Drop the frames of one exposure bracket here, or choose them.', smooth: 'Drop a series of frames of one scene here, or choose its folder.' };
+  const SUMMARY: Record<PictureKind, string> = { slice: `${frames.length} frames. The picture keeps the size of the frames; each of the ${Math.min(t.slices, frames.length)} bands comes from a later frame.`, action: `${frames.length} frames. The first frame is the base; the moving subject of the other frames is placed into it.`, superres: `${frames.length} frames of ${W} × ${H}. The picture will be ${2 * W} × ${2 * H}: ${((4 * W * H) / 1e6).toFixed(0)} megapixels.`, hdr: `${frames.length} exposures${frames.every((f) => f.meta?.exposure) ? ` from ${Math.min(...frames.map((f) => f.meta!.exposure!)) >= 0.4 ? Math.min(...frames.map((f) => f.meta!.exposure!)).toFixed(1) + ' s' : '1/' + Math.round(1 / Math.min(...frames.map((f) => f.meta!.exposure!))) + ' s'} to ${Math.max(...frames.map((f) => f.meta!.exposure!)) >= 0.4 ? Math.max(...frames.map((f) => f.meta!.exposure!)).toFixed(1) + ' s' : '1/' + Math.round(1 / Math.max(...frames.map((f) => f.meta!.exposure!))) + ' s'}` : ''}. The picture keeps the size of the frames.`, smooth: `${frames.length} frames${frames.every((f) => f.meta?.exposure) ? `, together ${frames.reduce((a, f) => a + f.meta!.exposure!, 0).toFixed(frames.reduce((a, f) => a + f.meta!.exposure!, 0) < 10 ? 1 : 0)} s of exposure` : ''}. The picture keeps the size of the frames.` };
   return (<>
-    <Source empty={kind === 'slice' ? 'Drop the frames of a sequence taken from one spot here, or choose its folder.' : 'Drop the frames of one burst here, or choose them. The camera must not have moved between frames.'} />
+    <Source empty={EMPTY[kind]} />
     <Measuring />
     {frames.length >= need && <div className="tl">
       <GlassCard flat className="tl-view"><div className="tl-stage" style={{ aspectRatio: `${frames[0].meta?.width ?? 3} / ${frames[0].meta?.height ?? 2}` }}>{r?.view ? <img src={mediaUrl(r.view)} alt="" draggable={false} data-testid="made-view" /> : frames[0].thumb ? <img src={mediaUrl(frames[0].thumb)} alt="" draggable={false} /> : null}</div>
         {t.make ? <div data-testid="make-progress"><GlassProgressBar value={t.make.total ? t.make.done / t.make.total : 0} label={t.make.label} /></div> : r ? <div className="num" data-testid="made-result">{r.text}</div>
-          : <div className="hint num" data-testid="make-summary">{kind === 'slice' ? `${frames.length} frames. The picture keeps the size of the frames; each of the ${Math.min(t.slices, frames.length)} bands comes from a later frame.` : `${frames.length} frames. The first frame is the base; the moving subject of the other frames is placed into it.`}</div>}
+          : <div className="hint num" data-testid="make-summary">{SUMMARY[kind]}</div>}
       </GlassCard>
       <GlassCard flat className="tl-side">
         {kind === 'slice' ? <>
           <GlassSlider label="Number of slices" value={Math.min(t.slices, frames.length)} min={2} max={Math.min(120, frames.length)} step={1} format={(v) => String(Math.round(v))} onChange={(v) => t.set({ slices: Math.round(v) })} />
           <div className="tl-field"><span>Time runs</span><AnimatedSegmentedControl label="Time runs" value={t.sliceDir} onChange={(v) => t.set({ sliceDir: v })} options={[{ value: 'right', label: 'Left to right' }, { value: 'left', label: 'Right to left' }, { value: 'down', label: 'Top to bottom' }, { value: 'up', label: 'Bottom to top' }]} /></div>
-          <div className="hint">Works when the camera stood still and the light changed: the bands then join up along every edge in the scene. Raw files contribute the full-size picture the camera stored inside them.</div>
-        </> : <div className="hint">Works when the camera did not move and the subject is in a different place in most frames (the scene without the subject is worked out from what stays the same). Frames in which the subject would cover an earlier position are left out. Raw files contribute the full-size picture the camera stored inside them.</div>}
+          <div className="hint">Works when the camera stood still and the light changed: the bands then join up along every edge in the scene.</div>
+        </> : kind === 'action' ? <div className="hint">Works when the subject is in a different place in most frames (the scene without the subject is worked out from what stays the same). Small hand movement between frames is taken out first (shift only, not rotation). Frames in which the subject would cover an earlier position are left out.</div>
+          : kind === 'superres' ? <div className="hint">What it needs: a scene that does not move, and frames that differ by a small shift (hand-held bursts do, and so do pixel-shift series; a locked tripod without pixel shift gives nothing new). Frames that turned, or in which something moved, are left out. What you get: real detail finer than one frame holds, and less noise. It works from the full-size pictures stored inside raw files, not from the raw data, so it is not the same as the camera maker's pixel-shift merge.</div>
+          : kind === 'hdr' ? <div className="hint">A tripod is best; a small shift between exposures is corrected (whole pixels, no rotation). Things that move between exposures can leave ghosts. The result is an ordinary JPEG with the bright and dark parts both visible, not a 32-bit HDR file.</div>
+          : <><div className="tl-field"><span>What to do with what moves</span><AnimatedSegmentedControl label="What to do with what moves" value={t.clean ? 'clean' : 'blur'} onChange={(v) => t.set({ clean: v === 'clean' })} options={[{ value: 'blur', label: 'Blur it', tip: 'The average of all frames: water and clouds turn smooth, as in one long exposure' }, { value: 'clean', label: 'Remove it', tip: 'People and cars that are in a different place in most frames are left out' }]} /></div>
+            <div className="hint">{t.clean ? 'Needs each spot to be free in most of the frames: ten or more frames taken a few seconds apart work well. Someone who stands still stays in the picture.' : 'More frames give a smoother result: thirty frames of 1/4 s look like one exposure of about 8 s. Noise goes down as well.'} Small movement of the camera between frames is corrected (shift only).</div></>}
+        <div className="hint">Raw files contribute the full-size picture the camera stored inside them.</div>
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 6 }}>
           {r && !t.make && <LiquidGlassButton variant="ghost" onClick={() => sf.showInFolder(r.path)}>Show in folder</LiquidGlassButton>}
           {t.make ? <LiquidGlassButton data-testid="make-cancel" onClick={() => t.cancelMake()}>Cancel</LiquidGlassButton> : <LiquidGlassButton variant="primary" disabled={!!t.progress} data-testid="make-go" onClick={() => t.makePicture(kind)}>Make the picture</LiquidGlassButton>}

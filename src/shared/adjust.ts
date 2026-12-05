@@ -2,7 +2,7 @@
 // the histogram (TypeScript in the UI) and export (TypeScript in the engine).
 import type { Adjustments } from './types';
 
-export interface AdjustParams { gain: [number, number, number]; black: number; range: number; mtf: number; contrast: number; saturation: number; shadows: number; highlights: number; vibrance: number }
+export interface AdjustParams { gain: [number, number, number]; black: number; range: number; mtf: number; contrast: number; saturation: number; shadows: number; highlights: number; vibrance: number; /** exponent for the middle tones (1 = none) */ gamma: number; fade: number; /** cosine and sine of the hue turn */ hue: [number, number]; /** colour offsets for the dark and the bright tones (each sums to zero) */ gradeS: [number, number, number]; gradeH: [number, number, number] }
 
 /** Midtone transfer function: m = 0.5 is the identity, smaller m lifts the midtones. */
 export const mtf = (x: number, m: number): number => (x <= 0 ? 0 : x >= 1 ? 1 : ((m - 1) * x) / ((2 * m - 1) * x - m));
@@ -17,7 +17,10 @@ export function adjustParams(a: Adjustments): AdjustParams {
   // direction that pushes tones towards the nearest end of the range, and small enough that lifting the shadows and pulling down the
   // highlights together still leaves an increasing curve (slope 0.15 at the middle): nothing is clipped and no tones swap order.
   const sh = clamp1(a.shadows ?? 0), hl = clamp1(a.highlights ?? 0);
-  return { gain, black, range, mtf: stretchToMtf(a.stretch), contrast: a.contrast, saturation: a.saturation, shadows: sh * (sh > 0 ? 0.18 : 0.095), highlights: hl * (hl < 0 ? 0.18 : 0.095), vibrance: clamp1(a.vibrance ?? 0) };
+  const rad = (deg: number) => (deg * Math.PI) / 180; const tintOf = (hueDeg: number | undefined, amount: number | undefined): [number, number, number] => { const k = 0.14 * Math.max(0, Math.min(1, amount ?? 0)), h = rad(hueDeg ?? 0); return [k * Math.cos(h), k * Math.cos(h - rad(120)), k * Math.cos(h + rad(120))]; };
+  const hr = rad(Math.max(-180, Math.min(180, a.hue ?? 0)));
+  return { gain, black, range, mtf: stretchToMtf(a.stretch), contrast: a.contrast, saturation: a.saturation, shadows: sh * (sh > 0 ? 0.18 : 0.095), highlights: hl * (hl < 0 ? 0.18 : 0.095), vibrance: clamp1(a.vibrance ?? 0),
+    gamma: Math.pow(2, -clamp1(a.midtones ?? 0)), fade: 0.22 * Math.max(0, Math.min(1, a.fade ?? 0)), hue: [Math.cos(hr), Math.sin(hr)], gradeS: tintOf(a.gradeShadowHue, a.gradeShadowAmount), gradeH: tintOf(a.gradeHighlightHue, a.gradeHighlightAmount) };
 }
 
 const clamp1 = (v: number): number => (Number.isFinite(v) ? Math.max(-1, Math.min(1, v)) : 0);
@@ -43,12 +46,21 @@ export function applyAdjust(r: number, g: number, b: number, p: AdjustParams, ou
     const l = 0.2126 * v0 + 0.7152 * v1 + 0.0722 * v2; const sat = Math.min(1, Math.max(0, Math.max(v0, v1, v2) - Math.min(v0, v1, v2))); const k = p.saturation * (1 + p.vibrance * (1 - sat));
     v0 = l + (v0 - l) * k; v1 = l + (v1 - l) * k; v2 = l + (v2 - l) * k;
   }
-  out[o] = v0 < 0 ? 0 : v0 > 1 ? 1 : v0; out[o + 1] = v1 < 0 ? 0 : v1 > 1 ? 1 : v1; out[o + 2] = v2 < 0 ? 0 : v2 > 1 ? 1 : v2;
+  if (p.hue[1] !== 0 || p.hue[0] !== 1) { // turn the colour part (what differs from grey) around the grey axis
+    const m = (v0 + v1 + v2) / 3, d0 = v0 - m, d1 = v1 - m, d2 = v2 - m, k = p.hue[1] / Math.sqrt(3); v0 = m + d0 * p.hue[0] + (d2 - d1) * k; v1 = m + d1 * p.hue[0] + (d0 - d2) * k; v2 = m + d2 * p.hue[0] + (d1 - d0) * k;
+  }
+  if (p.gradeS[0] !== 0 || p.gradeS[1] !== 0 || p.gradeH[0] !== 0 || p.gradeH[1] !== 0) { // a colour into the dark tones, another into the bright ones
+    const l = Math.min(1, Math.max(0, 0.2126 * v0 + 0.7152 * v1 + 0.0722 * v2)); const ws = (1 - l) * (1 - l), wh = l * l; v0 += ws * p.gradeS[0] + wh * p.gradeH[0]; v1 += ws * p.gradeS[1] + wh * p.gradeH[1]; v2 += ws * p.gradeS[2] + wh * p.gradeH[2];
+  }
+  v0 = v0 < 0 ? 0 : v0 > 1 ? 1 : v0; v1 = v1 < 0 ? 0 : v1 > 1 ? 1 : v1; v2 = v2 < 0 ? 0 : v2 > 1 ? 1 : v2;
+  if (p.gamma !== 1) { v0 = Math.pow(v0, p.gamma); v1 = Math.pow(v1, p.gamma); v2 = Math.pow(v2, p.gamma); }
+  if (p.fade !== 0) { v0 = p.fade + v0 * (1 - p.fade); v1 = p.fade + v1 * (1 - p.fade); v2 = p.fade + v2 * (1 - p.fade); }
+  out[o] = v0; out[o + 1] = v1; out[o + 2] = v2;
 }
 
 /** The same maths as applyAdjust for the WebGL viewer. */
 export const ADJUST_GLSL = `
-uniform vec3 uGain; uniform float uBlack; uniform float uRange; uniform float uMtf; uniform float uContrast; uniform float uSaturation; uniform float uShadows; uniform float uHighlights; uniform float uVibrance;
+uniform vec3 uGain; uniform float uBlack; uniform float uRange; uniform float uMtf; uniform float uContrast; uniform float uSaturation; uniform float uShadows; uniform float uHighlights; uniform float uVibrance; uniform float uGamma; uniform float uFade; uniform vec2 uHue; uniform vec3 uGradeS; uniform vec3 uGradeH;
 float sfBump(float v){ return (v <= 0.0 || v >= 1.0) ? 0.0 : (v * (1.0 - v) * (1.0 - v) * (1.0 - v)) / 0.10546875; }
 float sfMtf(float x){ x = clamp(x, 0.0, 1.0); return x <= 0.0 ? 0.0 : (x >= 1.0 ? 1.0 : ((uMtf - 1.0) * x) / ((2.0 * uMtf - 1.0) * x - uMtf)); }
 float sfOetf(float v){ return v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1.0 / 2.4) - 0.055; }
@@ -64,7 +76,11 @@ vec3 sfAdjust(vec3 c){
   v += vec3(uShadows * sfBump(t) + uHighlights * sfBump(1.0 - t));
   float l = dot(v, vec3(0.2126, 0.7152, 0.0722));
   float sat = clamp(max(v.r, max(v.g, v.b)) - min(v.r, min(v.g, v.b)), 0.0, 1.0);
-  return clamp(vec3(l) + (v - vec3(l)) * (uSaturation * (1.0 + uVibrance * (1.0 - sat))), 0.0, 1.0);
+  v = vec3(l) + (v - vec3(l)) * (uSaturation * (1.0 + uVibrance * (1.0 - sat)));
+  float m = (v.r + v.g + v.b) / 3.0; vec3 d = v - vec3(m); v = vec3(m) + d * uHue.x + vec3(d.b - d.g, d.r - d.b, d.g - d.r) * (uHue.y / sqrt(3.0));
+  float g = clamp(dot(v, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0); v += (1.0 - g) * (1.0 - g) * uGradeS + g * g * uGradeH;
+  v = pow(clamp(v, 0.0, 1.0), vec3(uGamma));
+  return vec3(uFade) + v * (1.0 - uFade);
 }`;
 
 /**

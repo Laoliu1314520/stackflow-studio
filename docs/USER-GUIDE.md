@@ -1,4 +1,4 @@
-# StackFlow Studio 1.1.1 — User guide
+# StackFlow Studio 1.4.0 — User guide
 
 StackFlow Studio combines many photographs of one scene into a single, better photograph. It has three workspaces:
 
@@ -137,6 +137,13 @@ All adjustments are non-destructive: the stacked data is not changed, and each c
 | Saturation | Strength of all colours |
 | Vibrance | Strength of muted colours, leaving strong colours nearly alone |
 | Temperature / Tint | Colour balance |
+| Midtones | Brightens or darkens the middle tones; black and white stay where they are |
+| Fade | Lifts the blacks to a soft grey, as in a matte print |
+| Hue | Turns all colours around the colour wheel, up to half a turn either way |
+| Shadows colour / amount | Tints the dark tones with a colour of your choice (colour grading) |
+| Highlights colour / amount | Tints the bright tones with a colour of your choice |
+
+The last five are in the section *Tone and colour grading*. A classic grade is a cool colour in the shadows and a warm one in the highlights, each at 20 to 40%. Neutral greys stay neutral when both amounts are zero.
 
 The histogram shows the picture as displayed. **Crop** (C) trims the picture; **Heal** (J) and **Clone** (S) retouch small flaws on the stacked image. The **before/after** slider compares a single frame with the result, and the **pixel inspector** (I) shows position and values under the pointer.
 
@@ -192,9 +199,11 @@ A file that cannot be read is marked in the library with the reason and is skipp
 
 ## More than stacking
 
-The start page has three tools below the workspaces. They work on ordinary photographs as well as on sequences, and none of them changes a photograph.
+The start page has nine tools below the workspaces. They work on ordinary photographs as well as on sequences, and none of them changes a photograph.
 
 ### Pick the best
+
+Frames that were taken as a set are kept as a set and are not judged against each other: the frames of an **exposure bracket** (the dark and the bright frame belong to it), of a **focus bracket**, of a **time-lapse sequence** and of a **night-sky sequence**. Their reason says which set they belong to. (With the kind of shoot set to *Night sky*, every frame is judged on its stars, as before.)
 
 Choose a folder from a shoot and say what **kind of shoot** it was. Each photograph is measured (raw files by the preview the camera stored inside them) and gets a verdict with the reason, and a bar that shows its sharpness figure (1 is fully blurred, 2 or more is crisp) and what it was measured on.
 
@@ -226,8 +235,8 @@ Choose the folder you copied from the card. From the capture times and settings 
 
 - **Night-sky sequence**: six or more exposures of 4 s or longer with the same settings at a steady rhythm. Open it in Star Trails or Deep Sky, or make a time-lapse of it.
 - **Time-lapse sequence**: eight or more shorter exposures with the same settings at a steady rhythm.
-- **Rapid series**: three or more within about a second of each other. The capture data cannot tell a burst from a focus bracket, so both Macro Focus and Pick the best are offered.
-- **Exposure bracket**: three to nine in quick succession where only the shutter time changes. StackFlow does not merge these; copy them to their own folder for your HDR program.
+- **Rapid series**: three or more within about a second of each other. The capture data cannot tell a burst from a focus bracket, but the pictures can, and once they are measured the series is named: a **focus bracket** (the scene stays and the sharp zone travels through it; open it in Macro Focus), a **burst of a still scene** (nothing changes; merge it with Super-resolution or Long exposure, or pick the best frame), or an **action burst** (the scene changes; make an Action sequence, or pick the best frame).
+- **Exposure bracket**: three to nine in quick succession where only the shutter time changes. *Merge as HDR* opens it in the HDR merge tool.
 - **Single photographs**: everything else.
 
 *Copy to its own folder* copies a series into a new folder beside the originals. Panoramas are not recognised. Files without a capture time are listed as single photographs.
@@ -240,6 +249,7 @@ Choose the frames of a sequence (or press *Make a time-lapse* on a series in Sor
 - **Frames per second**: 24, 25, 30 or 60.
 - **Take out the flicker**: brings each frame to the brightness of the frames around it. A slow change such as a sunset stays.
 - **Star trails in the video**: *Growing* keeps the brightest of all frames so far, so the trails grow as the video plays; *Comet* lets older light fade, so each star draws a short tail.
+- **Also save the last frame as a picture** (on by default): next to the video, a JPEG named *… - last frame.jpg* is saved at the full size of your frames, not cropped to the shape of the video. With *Growing* trails it is the finished star-trail picture of the whole sequence; with *Comet* it is the last frame with its tails; without an effect it is the last frame with its flicker correction.
 
 The video is an MP4 file (H.264) when the computer can encode that, otherwise a WebM file (VP9); the result line says which. Frames are taken from the previews inside raw files, and the adjustments of a stacking project are not applied. There is no sound track.
 
@@ -255,7 +265,36 @@ Choose the frames of a sequence taken from one spot while the light changed (a s
 
 Choose the frames of a burst taken without moving the camera (a jump, a trick, a dive). The moving subject is found in each frame and placed into the first frame, once per frame; frames in which it would cover an earlier position are left out. It needs a subject that is in a different place in most frames and a camera that stayed put (a tripod, or very steady hands); with a moving camera the result is wrong.
 
-Time slice and Action sequence take raw files by the full-size picture the camera stored inside them.
+Small movement of a hand-held camera between the frames is taken out first (shift only, not rotation). If the frames cannot be lined up reliably (a subject crossing a plain sky gives nothing to hold on to), they are used as they are.
+
+### Super-resolution
+
+Choose 4 to 32 frames of one still scene, taken as a burst by hand or as a pixel-shift series (at least 2, at most 64). Between the frames the camera has moved by a fraction of a pixel, so together they hold finer detail than any one of them. The frames are lined up to within a tenth of a pixel and merged into a picture with **twice the width and twice the height**: 45-megapixel frames give a 180-megapixel picture.
+
+- It needs a scene that does not move and frames that differ by a small shift. A hand-held burst does; a camera locked on a tripod without pixel shift gives nothing new, and the result line says so (*% of the fine grid filled from real samples*).
+- Frames that turned, or in which something moved, are left out; the result line says how many were used.
+- In a test with frames made from three real pictures, eight frames came 2.6 to 4.1 dB closer to the real scene than one frame enlarged. Expect less from noisy, soft or heavily compressed frames.
+- It works from the full-size pictures stored inside raw files (8 bits per colour), not from the raw sensor data. It is therefore not the same as a camera maker's pixel-shift merge, and it does not remove colour moiré the way that does.
+- A picture of 180 megapixels needs about 1.3 GB of free memory while it is made. If there is not enough, the tool says so before it starts.
+
+### HDR merge
+
+Choose the frames of an exposure bracket (2 to 12), or press *Merge as HDR* on a bracket in Sort a shoot. Every part of the picture is taken mostly from the exposure that shows it best, and the joins are blended so that they do not show (exposure fusion). The result is an ordinary JPEG with detail in the bright and the dark parts, and it looks like a photograph, not like an effect.
+
+- A tripod is best. A small shift between exposures is corrected (whole pixels, no rotation).
+- Things that move between the exposures (leaves, people, waves) can leave ghosts.
+- The result is not a 32-bit HDR file, and there are no tone-mapping controls; use the adjustments of your raw converter on the result if you want a different look.
+
+### Long exposure
+
+Choose a series of frames of one scene.
+
+- **Blur it**: the average of all frames. Water and clouds turn smooth, as in one long exposure, without a filter on the lens: thirty frames of 1/4 s look like one exposure of about 8 s. Noise goes down as well.
+- **Remove it**: everything that is in a different place in most frames (people crossing a square, cars) is left out, and the scene comes out empty. It needs each spot to be free in most of the frames; ten or more frames a few seconds apart work well. Someone who stands still stays in the picture.
+
+Small movement of the camera between frames is corrected (shift only). At most 250 frames.
+
+Time slice, Action sequence, Super-resolution, HDR merge and Long exposure take raw files by the full-size picture the camera stored inside them, and save a JPEG (quality 95).
 
 ## Selecting frames in the library
 

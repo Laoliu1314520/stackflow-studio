@@ -66,3 +66,24 @@ describe('stacking presets', () => {
     for (const mode of ['trails', 'deepsky', 'macro'] as const) { const list = BUILTIN_PRESETS.filter((p) => p.mode === mode); const keys = list.map((p) => JSON.stringify([p.settings.common, p.settings[mode]])); expect(new Set(keys).size).toBe(list.length); }
   });
 });
+
+describe('tone and colour grading (1.4)', () => {
+  const d = defaultAdjustments(); const run = (a: Adjustments, c: number[]) => { const o = [0, 0, 0]; applyAdjust(c[0], c[1], c[2], adjustParams(a), o); return o; };
+  const lin = (v: number) => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)); const grey = (v: number) => [lin(v), lin(v), lin(v)]; const base: Adjustments = { ...d, stretch: 0, blacks: 0, whites: 1 };
+  it('a project without the new settings renders exactly as before, and all of them at their neutral values change nothing', () => {
+    for (const c of [[0.2, 0.1, 0.05], [0.9, 0.5, 0.7], [0, 0, 0], [1, 1, 1]]) expect(run({ ...base, midtones: 0, fade: 0, hue: 0, gradeShadowHue: 200, gradeShadowAmount: 0, gradeHighlightHue: 30, gradeHighlightAmount: 0 }, c)).toEqual(run(base, c));
+  });
+  it('midtones move the middle and leave black and white; fade lifts black and keeps white', () => {
+    const up = run({ ...base, midtones: 0.5 }, grey(0.5))[0], down = run({ ...base, midtones: -0.5 }, grey(0.5))[0]; expect(up).toBeGreaterThan(0.58); expect(down).toBeLessThan(0.42);
+    expect(run({ ...base, midtones: 1 }, [0, 0, 0])).toEqual([0, 0, 0]); expect(run({ ...base, midtones: -1 }, [1, 1, 1])[0]).toBeCloseTo(1, 6);
+    const f = run({ ...base, fade: 1 }, [0, 0, 0]); expect(f[0]).toBeCloseTo(0.22, 6); expect(run({ ...base, fade: 1 }, [1, 1, 1])[0]).toBeCloseTo(1, 6);
+  });
+  it('hue turns colours around the wheel (red becomes green at +120 degrees) and leaves greys alone', () => {
+    const g = run({ ...base, hue: 120 }, [lin(0.8), lin(0.2), lin(0.2)]); expect(g[1]).toBeGreaterThan(g[0] + 0.4); expect(g[1]).toBeGreaterThan(g[2] + 0.4); const k = run({ ...base, hue: 120 }, grey(0.5)); expect(Math.abs(k[0] - k[1]) + Math.abs(k[1] - k[2])).toBeLessThan(1e-6);
+    const b = run({ ...base, hue: -120 }, [lin(0.8), lin(0.2), lin(0.2)]); expect(b[2]).toBeGreaterThan(b[0] + 0.4); // and blue at -120
+  });
+  it('colour grading puts blue into the dark tones and orange into the bright ones, each fading out toward the other end', () => {
+    const a: Adjustments = { ...base, gradeShadowHue: 240, gradeShadowAmount: 1, gradeHighlightHue: 30, gradeHighlightAmount: 1 }; const dark = run(a, grey(0.15)), bright = run(a, grey(0.85));
+    expect(dark[2]).toBeGreaterThan(dark[0] + 0.05); expect(bright[0]).toBeGreaterThan(bright[2] + 0.05); const onlyS = run({ ...base, gradeShadowHue: 240, gradeShadowAmount: 1 }, grey(0.95)); expect(Math.abs(onlyS[2] - onlyS[0])).toBeLessThan(0.002);
+  });
+});

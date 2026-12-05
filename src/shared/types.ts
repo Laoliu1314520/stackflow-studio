@@ -144,6 +144,16 @@ export interface Adjustments {
   shadows?: number;
   /** -1..1: saturation change that acts most on muted colours and least on colours that are already strong. */
   vibrance?: number;
+  /** -1..1: darkens or brightens the middle tones; black and white stay where they are. Absent (as are the five below) in projects saved before 1.4. */
+  midtones?: number;
+  /** 0..1: lifts black toward grey, the matte look of a faded print. */
+  fade?: number;
+  /** -180..180 degrees: turns every colour around the colour wheel. */
+  hue?: number;
+  /** Colour grading: a colour (0..360 degrees on the wheel) mixed into the dark tones, and how much (0..1). */
+  gradeShadowHue?: number; gradeShadowAmount?: number;
+  /** The same for the bright tones. */
+  gradeHighlightHue?: number; gradeHighlightAmount?: number;
 }
 
 export interface Rect { x: number; y: number; w: number; h: number }

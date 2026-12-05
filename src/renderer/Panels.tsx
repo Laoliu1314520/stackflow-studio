@@ -25,6 +25,8 @@ function Histogram({ adj }: { adj: Adjustments }) {
   return <canvas ref={ref} className="histogram" aria-label="Histogram of the image as displayed" />;
 }
 
+const HUES = ['Red', 'Orange', 'Yellow', 'Lime', 'Green', 'Teal', 'Cyan', 'Azure', 'Blue', 'Violet', 'Magenta', 'Rose'];
+const hueName = (v: number) => `${HUES[Math.round((((v % 360) + 360) % 360) / 30) % 12]} ${Math.round(v)}°`;
 export function AdjustPanel() {
   const s = useApp(); const p = s.project!; const a = p.adjustments; const d = defaultAdjustments(); const set = (k: keyof Adjustments) => (v: number) => s.setAdjust({ [k]: v }); const start = () => s.commit('Adjust image');
   const signed = (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(2)}`;
@@ -46,6 +48,14 @@ export function AdjustPanel() {
       <GlassSlider label="Vibrance" value={a.vibrance ?? 0} min={-1} max={1} step={0.01} defaultValue={0} format={signed} onChange={set('vibrance')} onStart={start} />
       <GlassSlider label="Temperature" value={a.temperature} min={-1} max={1} step={0.01} defaultValue={d.temperature} format={signed} onChange={set('temperature')} onStart={start} />
       <GlassSlider label="Tint" value={a.tint} min={-1} max={1} step={0.01} defaultValue={d.tint} format={signed} onChange={set('tint')} onStart={start} />
+      <div className="section-title">Tone and colour grading</div>
+      <GlassSlider label="Midtones" value={a.midtones ?? 0} min={-1} max={1} step={0.01} defaultValue={0} format={signed} onChange={set('midtones')} onStart={start} />
+      <GlassSlider label="Fade" value={a.fade ?? 0} min={0} max={1} step={0.01} defaultValue={0} format={pct} onChange={set('fade')} onStart={start} />
+      <GlassSlider label="Hue" value={a.hue ?? 0} min={-180} max={180} step={1} defaultValue={0} format={(v) => `${v > 0 ? '+' : ''}${Math.round(v)}°`} onChange={set('hue')} onStart={start} />
+      <GlassSlider label="Shadows colour" value={a.gradeShadowHue ?? 220} min={0} max={360} step={1} defaultValue={220} format={hueName} onChange={set('gradeShadowHue')} onStart={start} />
+      <GlassSlider label="Shadows colour amount" value={a.gradeShadowAmount ?? 0} min={0} max={1} step={0.01} defaultValue={0} format={pct} onChange={set('gradeShadowAmount')} onStart={start} />
+      <GlassSlider label="Highlights colour" value={a.gradeHighlightHue ?? 40} min={0} max={360} step={1} defaultValue={40} format={hueName} onChange={set('gradeHighlightHue')} onStart={start} />
+      <GlassSlider label="Highlights colour amount" value={a.gradeHighlightAmount ?? 0} min={0} max={1} step={0.01} defaultValue={0} format={pct} onChange={set('gradeHighlightAmount')} onStart={start} />
       {p.mode !== 'macro' && (<>
         <div className="section-title">Sky background</div>
         <GlassToggle label="Remove sky gradient" hint="Fits a smooth model to the sky background (light pollution, moonlight) and subtracts it. Objects are excluded from the fit." checked={!!p.background?.enabled} disabled={!p.result} onChange={(v) => s.setBackground({ enabled: v, degree: p.background?.degree ?? 2 })} />
@@ -77,7 +87,7 @@ function alternatives(mode: Mode, st: StackSettings): { label: string; mut: (s: 
 }
 
 export function StackPanel() {
-  const s = useApp(); const p = s.project!; const st = p.settings; const lights = p.frames.filter((f) => f.kind === 'light'); const accepted = lights.filter((f) => f.flag === 'accepted' && f.status !== 'error').length; const pending = lights.filter((f) => f.status === 'pending').length;
+  const s = useApp(); const p = s.project!; const st = p.settings; const lights = p.frames.filter((f) => f.kind === 'light'); const accepted = lights.filter((f) => f.flag === 'accepted' && f.status !== 'error').length; const pending = lights.filter((f) => f.status === 'pending').length; const calPending = p.frames.filter((f) => f.kind !== 'light' && f.status === 'pending').length;
   const running = s.job?.state === 'running'; const pro = p.experience === 'pro'; const unit = MODES[p.mode].unit;
   const policy = trailPolicy(p); const withTrails = lights.filter((f) => f.status === 'ready' && (f.detections ?? []).some((d) => d.enabled)); const unscanned = !s.scan && needsScan(p);
   const leftOutForTrails = lights.filter((f) => f.flag === 'rejected' && /trail/i.test(f.autoReason ?? '')).length;
@@ -92,7 +102,7 @@ export function StackPanel() {
   return (
     <div className="side-body scroll">
       <LiquidGlassButton variant="primary" size="lg" block disabled={running || accepted < 2 || pending > 0 || !!s.scan} onClick={s.startStack} tip="Stack the accepted frames" kbd="Ctrl+Enter" data-testid="stack-button"><Sparkles />{pro ? 'Stack' : 'Auto Stack'}</LiquidGlassButton>
-      <p className="hint num" style={{ margin: '10px 2px 2px' }} data-testid="stack-hint">{lights.length === 0 ? `Import ${unit} to begin.` : pending ? `Reading files: ${lights.length - pending} of ${lights.length} ready.` : s.scan ? `Looking for airplane and satellite trails: ${s.scan.done} of ${s.scan.total} checked, ${s.scan.withTrails} with a trail.` : `${accepted} of ${lights.length} ${unit} will be used.`}</p>
+      <p className="hint num" style={{ margin: '10px 2px 2px' }} data-testid="stack-hint">{lights.length === 0 ? `Import ${unit} to begin.` : pending ? `Reading files: ${lights.length - pending} of ${lights.length} ready.` : s.scan ? `Looking for airplane and satellite trails: ${s.scan.done} of ${s.scan.total} checked, ${s.scan.withTrails} with a trail.` : calPending ? `${accepted} of ${lights.length} ${unit} will be used. Still reading ${calPending} calibration frame${calPending === 1 ? '' : 's'}; stacking waits for ${calPending === 1 ? 'it' : 'them'}.` : `${accepted} of ${lights.length} ${unit} will be used.`}</p>
       {policy !== 'off' && !pending && !s.scan && lights.length >= 2 && (
         <div className="note" style={{ marginTop: 8 }} data-testid="trail-status">
           {unscanned ? 'The frames have not been checked for trails yet.' : withTrails.length === 0 ? 'No airplane or satellite trails were found in these frames.'
